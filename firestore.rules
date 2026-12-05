@@ -1,0 +1,270 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny: lock down every path unless explicitly allowed below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null && request.auth.uid.size() > 0;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidDocId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && !id.matches('.*[/\\\\].*');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function optionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function optionalIntRange(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId',
+          'displayName',
+          'email',
+          'photoUrl',
+          'preferredRole',
+          'preferredLocation',
+          'preferredExperience',
+          'preferredProvider',
+          'preferredModel',
+          'darkThemePreference',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.email is string && data.email.size() <= 254
+        && optionalString(data, 'photoUrl', 500)
+        && optionalString(data, 'preferredRole', 120)
+        && optionalString(data, 'preferredLocation', 120)
+        && optionalString(data, 'preferredExperience', 60)
+        && optionalString(data, 'preferredProvider', 40)
+        && optionalString(data, 'preferredModel', 120)
+        && (!('darkThemePreference' in data) || data.darkThemePreference in ['SYSTEM', 'LIGHT', 'DARK'])
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSavedJob(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'dedupKey',
+          'title',
+          'company',
+          'location',
+          'sources',
+          'recommended',
+          'inputTokens',
+          'outputTokens',
+          'costUsd',
+          'verifiedPassed',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'dedupKey',
+          'externalId',
+          'title',
+          'company',
+          'location',
+          'experienceRequired',
+          'salary',
+          'aboutJob',
+          'url',
+          'sources',
+          'matchScore',
+          'matchExplanation',
+          'recommended',
+          'atsScore',
+          'tailoredDirPath',
+          'cvHashAtEval',
+          'inputTokens',
+          'outputTokens',
+          'costUsd',
+          'verifiedPassed',
+          'verificationNote',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.dedupKey is string && data.dedupKey.size() >= 1 && data.dedupKey.size() <= 128
+        && optionalString(data, 'externalId', 128)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.company is string && data.company.size() <= 200
+        && data.location is string && data.location.size() <= 200
+        && optionalString(data, 'experienceRequired', 120)
+        && optionalString(data, 'salary', 120)
+        && optionalString(data, 'aboutJob', 20000)
+        && optionalString(data, 'url', 1000)
+        && data.sources is list && data.sources.size() <= 10
+        && optionalIntRange(data, 'matchScore', 0, 10)
+        && optionalString(data, 'matchExplanation', 4000)
+        && data.recommended is bool
+        && optionalIntRange(data, 'atsScore', 0, 100)
+        && optionalString(data, 'tailoredDirPath', 1000)
+        && optionalString(data, 'cvHashAtEval', 128)
+        && data.inputTokens is int && data.inputTokens >= 0
+        && data.outputTokens is int && data.outputTokens >= 0
+        && data.costUsd is number && data.costUsd >= 0
+        && data.verifiedPassed is bool
+        && optionalString(data, 'verificationNote', 500)
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCvProfile(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'label',
+          'rawText',
+          'active',
+          'cvHash',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'label',
+          'rawText',
+          'fullName',
+          'email',
+          'phone',
+          'linkedinUrl',
+          'githubUrl',
+          'location',
+          'headline',
+          'educationSummary',
+          'certificationsSummary',
+          'active',
+          'cvHash',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+        && data.rawText is string && data.rawText.size() <= 60000
+        && optionalString(data, 'fullName', 150)
+        && optionalString(data, 'email', 254)
+        && optionalString(data, 'phone', 40)
+        && optionalString(data, 'linkedinUrl', 500)
+        && optionalString(data, 'githubUrl', 500)
+        && optionalString(data, 'location', 200)
+        && optionalString(data, 'headline', 240)
+        && optionalString(data, 'educationSummary', 2000)
+        && optionalString(data, 'certificationsSummary', 2000)
+        && data.active is bool
+        && data.cvHash is string && data.cvHash.size() <= 128
+        && data.createdAt is timestamp && data.createdAt <= request.time
+        && data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidDocId(userId)
+        && isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'email',
+          'photoUrl',
+          'preferredRole',
+          'preferredLocation',
+          'preferredExperience',
+          'preferredProvider',
+          'preferredModel',
+          'darkThemePreference',
+          'updatedAt'
+        ]);
+      allow delete: if isOwner(userId);
+
+      match /jobs/{jobId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidDocId(jobId)
+          && isValidSavedJob(incoming(), userId);
+        allow update: if isOwner(userId)
+          && isValidSavedJob(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().dedupKey == existing().dedupKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'externalId',
+            'title',
+            'company',
+            'location',
+            'experienceRequired',
+            'salary',
+            'aboutJob',
+            'url',
+            'sources',
+            'matchScore',
+            'matchExplanation',
+            'recommended',
+            'atsScore',
+            'tailoredDirPath',
+            'cvHashAtEval',
+            'inputTokens',
+            'outputTokens',
+            'costUsd',
+            'verifiedPassed',
+            'verificationNote',
+            'updatedAt'
+          ]);
+        allow delete: if isOwner(userId);
+      }
+
+      match /cvProfiles/{cvId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidDocId(cvId)
+          && isValidCvProfile(incoming(), userId);
+        allow update: if isOwner(userId)
+          && isValidCvProfile(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'label',
+            'rawText',
+            'fullName',
+            'email',
+            'phone',
+            'linkedinUrl',
+            'githubUrl',
+            'location',
+            'headline',
+            'educationSummary',
+            'certificationsSummary',
+            'active',
+            'cvHash',
+            'updatedAt'
+          ]);
+        allow delete: if isOwner(userId);
+      }
+    }
+  }
+}

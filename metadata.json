@@ -1,0 +1,6 @@
+{
+  "name": "JobPulse AI",
+  "description": "Offline-first AI job scraper, 3-gate verifier, multi-provider CV matcher, and ATS document generator (PDF, DOCX, LaTeX).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

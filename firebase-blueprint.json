@@ -1,0 +1,281 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Google user profile and synced JobPulse preferences",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this profile (immutable)"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Google account display name"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Google account email address"
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional Google account avatar URL"
+        },
+        "preferredRole": {
+          "type": "string",
+          "description": "Last saved target job search role"
+        },
+        "preferredLocation": {
+          "type": "string",
+          "description": "Last saved job search location"
+        },
+        "preferredExperience": {
+          "type": "string",
+          "description": "Last saved experience level filter"
+        },
+        "preferredProvider": {
+          "type": "string",
+          "description": "Selected AI provider identifier"
+        },
+        "preferredModel": {
+          "type": "string",
+          "description": "Selected AI model identifier"
+        },
+        "darkThemePreference": {
+          "type": "string",
+          "enum": ["SYSTEM", "LIGHT", "DARK"],
+          "description": "Preferred UI theme mode"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp set on document creation (immutable)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp updated on every write"
+        }
+      },
+      "required": ["userId", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "SavedJob": {
+      "title": "SavedJob",
+      "description": "A scraped, imported, or evaluated job listing persisted per user",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this job record (immutable)"
+        },
+        "dedupKey": {
+          "type": "string",
+          "description": "Deterministic deduplication key for the job listing"
+        },
+        "externalId": {
+          "type": "string",
+          "description": "Optional external job board identifier"
+        },
+        "title": {
+          "type": "string",
+          "description": "Job title"
+        },
+        "company": {
+          "type": "string",
+          "description": "Hiring company name"
+        },
+        "location": {
+          "type": "string",
+          "description": "Job location"
+        },
+        "experienceRequired": {
+          "type": "string",
+          "description": "Experience requirement text"
+        },
+        "salary": {
+          "type": "string",
+          "description": "Salary or compensation text"
+        },
+        "aboutJob": {
+          "type": "string",
+          "description": "Full job description text"
+        },
+        "url": {
+          "type": "string",
+          "description": "Source application URL"
+        },
+        "sources": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Job board sources where this job was discovered"
+        },
+        "matchScore": {
+          "type": "integer",
+          "description": "Optional 0-10 match score against the user's active CV"
+        },
+        "matchExplanation": {
+          "type": "string",
+          "description": "Explanation of CV-to-job match alignment"
+        },
+        "recommended": {
+          "type": "boolean",
+          "description": "Whether this job is recommended (>6 match score)"
+        },
+        "atsScore": {
+          "type": "integer",
+          "description": "Optional 0-100 ATS score after resume tailoring"
+        },
+        "tailoredDirPath": {
+          "type": "string",
+          "description": "Optional local folder path for generated tailored documents"
+        },
+        "cvHashAtEval": {
+          "type": "string",
+          "description": "Hash of the CV used during evaluation"
+        },
+        "inputTokens": {
+          "type": "integer",
+          "description": "Accumulated AI input tokens used for this job"
+        },
+        "outputTokens": {
+          "type": "integer",
+          "description": "Accumulated AI output tokens used for this job"
+        },
+        "costUsd": {
+          "type": "number",
+          "description": "Accumulated estimated AI cost in USD"
+        },
+        "verifiedPassed": {
+          "type": "boolean",
+          "description": "Whether the job passed listing verification"
+        },
+        "verificationNote": {
+          "type": "string",
+          "description": "Verification status note"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp set on document creation (immutable)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp updated on every write"
+        }
+      },
+      "required": [
+        "userId",
+        "dedupKey",
+        "title",
+        "company",
+        "location",
+        "sources",
+        "recommended",
+        "inputTokens",
+        "outputTokens",
+        "costUsd",
+        "verifiedPassed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserCvProfile": {
+      "title": "UserCvProfile",
+      "description": "A user-authored or imported CV profile persisted per user",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this CV profile (immutable)"
+        },
+        "label": {
+          "type": "string",
+          "description": "User-facing label for the CV profile"
+        },
+        "rawText": {
+          "type": "string",
+          "description": "Extracted or entered resume body text"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Candidate full name"
+        },
+        "email": {
+          "type": "string",
+          "description": "Candidate contact email"
+        },
+        "phone": {
+          "type": "string",
+          "description": "Candidate phone number"
+        },
+        "linkedinUrl": {
+          "type": "string",
+          "description": "Candidate LinkedIn profile URL"
+        },
+        "githubUrl": {
+          "type": "string",
+          "description": "Candidate GitHub profile URL"
+        },
+        "location": {
+          "type": "string",
+          "description": "Candidate location"
+        },
+        "headline": {
+          "type": "string",
+          "description": "Candidate professional headline"
+        },
+        "educationSummary": {
+          "type": "string",
+          "description": "Education summary"
+        },
+        "certificationsSummary": {
+          "type": "string",
+          "description": "Certifications summary"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this CV profile is currently active"
+        },
+        "cvHash": {
+          "type": "string",
+          "description": "Deterministic SHA-256 content hash of the CV"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp set on document creation (immutable)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp updated on every write"
+        }
+      },
+      "required": [
+        "userId",
+        "label",
+        "rawText",
+        "active",
+        "cvHash",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Private user profile and synced app preferences, strictly owned by {userId}"
+    },
+    "/users/{userId}/jobs/{jobId}": {
+      "schema": "SavedJob",
+      "description": "Private user job matches and evaluations, strictly owned by {userId}"
+    },
+    "/users/{userId}/cvProfiles/{cvId}": {
+      "schema": "UserCvProfile",
+      "description": "Private user CV profiles, strictly owned by {userId}"
+    }
+  }
+}
