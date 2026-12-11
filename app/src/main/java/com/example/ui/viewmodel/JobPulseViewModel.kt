@@ -9,6 +9,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import com.example.data.ai.BudgetExceededException
+import com.example.data.ai.MissingApiKeyException
 import com.example.data.ai.RateLimitExhaustedException
 import com.example.data.ai.UnifiedLlmClient
 import com.example.data.documents.PdfCvExtractor
@@ -26,11 +27,14 @@ import com.example.data.scraper.GlassdoorScraper
 import com.example.data.security.SecureVault
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import com.example.domain.engine.DedupHasher
 import com.example.domain.engine.JobJsonNormalizer
+import com.example.domain.engine.OfflineKeywordMatcher
 import com.example.domain.model.AiProvider
 import com.example.domain.model.CvProfile
 import com.example.domain.model.JobDomain
 import com.example.domain.model.JobSource
+import com.example.domain.model.MatchScoreResult
 import com.example.domain.model.PipelineProgress
 import com.example.domain.model.SearchConfig
 import com.example.domain.model.SessionSnapshot
@@ -68,17 +72,22 @@ data class MatchesPageUiState(
 )
 
 data class ManualImportUiState(
-    val previewJobs: List<JobDomain> = emptyList(),
-    val evaluatedJobs: List<JobDomain> = emptyList(),
-    val isFetching: Boolean = false,
-    val isEvaluating: Boolean = false,
-    val isGeneratingBatch: Boolean = false,
-    val statusMessage: String = "",
-    val showScopeActionSheet: Boolean = false
-) {
-    val alignedJobs: List<JobDomain> get() = evaluatedJobs.filter { (it.matchScore ?: 0) > 6 }
-    val nonAlignedJobs: List<JobDomain> get() = evaluatedJobs.filter { (it.matchScore ?: 0) <= 6 }
-}
+    val jdText: String = "",
+    val roleTitle: String = "",
+    val companyName: String = "",
+    val analyzedJob: JobDomain? = null,
+    val matchScore: Int? = null,
+    val scoreExplanation: String = "",
+    val isAiScored: Boolean = false,
+    val matchedKeywords: List<String> = emptyList(),
+    val missingKeywords: List<String> = emptyList(),
+    val isAnalyzing: Boolean = false,
+    val awaitGenerateConfirmation: Boolean = false,
+    val isGeneratingResume: Boolean = false,
+    val generatedBundleJob: JobDomain? = null,
+    val missingApiKeyForGeneration: Boolean = false,
+    val statusMessage: String = ""
+)
 
 @HiltViewModel
 class JobPulseViewModel @Inject constructor(
@@ -589,6 +598,38 @@ class JobPulseViewModel @Inject constructor(
         }
     }
 
+    fun startTailorExistingRecommendedPipeline(limit: Int = 15) {
+        if (_isStartingPipeline.value || orchestrator.progress.value.isRunning) return
+        _isStartingPipeline.value = true
+        viewModelScope.launch {
+            try {
+                val activeCv = repository.getActiveCvOnce()
+                if (activeCv == null) {
+                    val msg = "Upload or create an active CV in the CV tab to generate tailored resumes."
+                    orchestrator.markImmediateError(msg, PipelineOrchestrator.ACTION_MISSING_CV)
+                    notifyUser(msg)
+                    return@launch
+                }
+
+                val settings = appPreferences.getSettingsOnce()
+                if (!secureVault.hasApiKey(settings.provider)) {
+                    val msg = "No ${settings.provider.displayName} API key saved. Open Settings to add a key for AI Tailored Resumes."
+                    orchestrator.markImmediateError(msg, PipelineOrchestrator.ACTION_MISSING_API_KEY)
+                    notifyUser(msg)
+                    return@launch
+                }
+
+                notifyUser("Generating AI tailored resumes for recommended matches...")
+                orchestrator.launchTailorRecommendedInBackground(limit = limit) {
+                    refreshBundles()
+                    refreshMatchesPage(showSpinner = false)
+                }
+            } finally {
+                _isStartingPipeline.value = false
+            }
+        }
+    }
+
     fun pausePipeline() = orchestrator.pause()
     fun resumePipeline() = orchestrator.resume()
     fun cancelPipeline() {
@@ -614,6 +655,10 @@ class JobPulseViewModel @Inject constructor(
                 refreshBundles()
                 refreshMatchesPage(showSpinner = false)
                 notifyUser("Tailored kit ready for ${updated.company} (ATS ${updated.atsScore ?: "--"}%)")
+            } catch (e: MissingApiKeyException) {
+                notifyUser(e.message ?: "Add an AI API key in Settings first.")
+            } catch (e: RateLimitExhaustedException) {
+                notifyUser(e.message ?: "Rate limit reached — please try again in a moment.")
             } catch (e: BudgetExceededException) {
                 notifyUser(e.message ?: "Budget limit reached")
             } catch (t: Throwable) {
@@ -652,202 +697,310 @@ class JobPulseViewModel @Inject constructor(
     }
 
     // -------------------------------------------------------------------------
-    // MODE 3: MANUAL JSON / URL / GLASSDOOR HTML IMPORT
+    // MODE 3: PLAIN-TEXT JOB DESCRIPTION RESUME ANALYZER & TAILOR CONFIRMATION
     // -------------------------------------------------------------------------
-    fun parseManualJsonText(rawJson: String) {
-        viewModelScope.launch {
-            runCatching {
-                val normalized = JobJsonNormalizer.normalizeJsonPayload(rawJson)
-                if (normalized.isEmpty()) {
-                    _manualImportState.value = _manualImportState.value.copy(
-                        statusMessage = "No job records detected in JSON payload."
-                    )
-                } else {
-                    _manualImportState.value = ManualImportUiState(
-                        previewJobs = normalized,
-                        statusMessage = "Normalized ${normalized.size} job(s). Ready for ATS batch evaluation."
-                    )
-                }
-            }.onFailure { err ->
-                _manualImportState.value = _manualImportState.value.copy(
-                    statusMessage = "JSON parse error: ${err.message}"
-                )
-            }
-        }
-    }
-
-    fun fetchManualJsonUrl(url: String) {
-        viewModelScope.launch {
-            _manualImportState.value = _manualImportState.value.copy(
-                isFetching = true,
-                statusMessage = "Fetching JSON from URL..."
+    fun updateJdText(text: String) {
+        val prev = _manualImportState.value
+        _manualImportState.value = if (prev.jdText != text && prev.matchScore != null) {
+            prev.copy(
+                jdText = text,
+                analyzedJob = null,
+                matchScore = null,
+                scoreExplanation = "",
+                isAiScored = false,
+                matchedKeywords = emptyList(),
+                missingKeywords = emptyList(),
+                awaitGenerateConfirmation = false,
+                generatedBundleJob = null,
+                missingApiKeyForGeneration = false,
+                statusMessage = ""
             )
-            runCatching {
-                val body = repository.fetchJsonFromUrl(url)
-                val normalized = JobJsonNormalizer.normalizeJsonPayload(body)
-                _manualImportState.value = ManualImportUiState(
-                    previewJobs = normalized,
-                    statusMessage = "Fetched & normalized ${normalized.size} job(s) from URL."
-                )
-            }.onFailure { err ->
-                _manualImportState.value = _manualImportState.value.copy(
-                    isFetching = false,
-                    statusMessage = "URL fetch failed: ${err.message}"
-                )
-            }
+        } else {
+            prev.copy(jdText = text)
         }
     }
 
-    fun importGlassdoorHtmlSnapshot(html: String) {
-        viewModelScope.launch {
-            val parsed = glassdoorScraper.parseLocalHtmlSnapshot(html)
-            if (parsed.isEmpty()) {
-                _manualImportState.value = _manualImportState.value.copy(
-                    statusMessage = "No Glassdoor RSC jobListings found in HTML snapshot."
-                )
-            } else {
-                _manualImportState.value = ManualImportUiState(
-                    previewJobs = parsed,
-                    statusMessage = "Parsed ${parsed.size} Glassdoor job(s) from HTML snapshot."
-                )
-            }
+    fun updateJdRoleTitle(role: String) {
+        val prev = _manualImportState.value
+        _manualImportState.value = if (prev.roleTitle != role && prev.matchScore != null) {
+            prev.copy(
+                roleTitle = role,
+                analyzedJob = null,
+                matchScore = null,
+                scoreExplanation = "",
+                isAiScored = false,
+                matchedKeywords = emptyList(),
+                missingKeywords = emptyList(),
+                awaitGenerateConfirmation = false,
+                generatedBundleJob = null,
+                missingApiKeyForGeneration = false,
+                statusMessage = ""
+            )
+        } else {
+            prev.copy(roleTitle = role)
         }
     }
 
-    fun evaluateImportedBatch() {
+    fun updateJdCompanyName(company: String) {
+        val prev = _manualImportState.value
+        _manualImportState.value = if (prev.companyName != company && prev.matchScore != null) {
+            prev.copy(
+                companyName = company,
+                analyzedJob = null,
+                matchScore = null,
+                scoreExplanation = "",
+                isAiScored = false,
+                matchedKeywords = emptyList(),
+                missingKeywords = emptyList(),
+                awaitGenerateConfirmation = false,
+                generatedBundleJob = null,
+                missingApiKeyForGeneration = false,
+                statusMessage = ""
+            )
+        } else {
+            prev.copy(companyName = company)
+        }
+    }
+
+    fun clearManualImport() {
+        _manualImportState.value = ManualImportUiState()
+    }
+
+    fun analyzeJobDescription(
+        jdTextOverride: String? = null,
+        roleTitleOverride: String? = null,
+        companyOverride: String? = null
+    ) {
+        val current = _manualImportState.value
+        val jdText = (jdTextOverride ?: current.jdText).trim()
+        val roleInput = (roleTitleOverride ?: current.roleTitle).trim()
+        val companyInput = (companyOverride ?: current.companyName).trim()
+
+        if (jdText.isBlank()) {
+            _manualImportState.value = current.copy(
+                statusMessage = "Paste a job description first to analyze your resume."
+            )
+            return
+        }
+
         viewModelScope.launch {
             val activeCv = repository.getActiveCvOnce()
             if (activeCv == null) {
-                notifyUser("Please add an active CV profile before running batch evaluation.")
+                val msg = "Please upload or create an active CV profile in the CV tab first."
+                _manualImportState.value = _manualImportState.value.copy(
+                    jdText = jdText,
+                    roleTitle = roleInput,
+                    companyName = companyInput,
+                    isAnalyzing = false,
+                    statusMessage = msg
+                )
+                notifyUser(msg)
                 return@launch
             }
-            val jobs = _manualImportState.value.previewJobs
-            if (jobs.isEmpty()) return@launch
 
             _manualImportState.value = _manualImportState.value.copy(
-                isEvaluating = true,
-                statusMessage = "Evaluating ${jobs.size} imported jobs against '${activeCv.label}'..."
+                jdText = jdText,
+                roleTitle = roleInput,
+                companyName = companyInput,
+                isAnalyzing = true,
+                awaitGenerateConfirmation = false,
+                generatedBundleJob = null,
+                missingApiKeyForGeneration = false,
+                statusMessage = "Analyzing your active CV '${activeCv.label}' against this job description..."
+            )
+
+            val (extractedTitle, extractedCompany) = extractRoleAndCompanyFromJd(jdText)
+            val resolvedTitle = roleInput.ifBlank { extractedTitle }
+            val resolvedCompany = companyInput.ifBlank { extractedCompany }
+
+            val candidateJob = JobDomain(
+                dedupKey = DedupHasher.computeDedupKey(
+                    title = resolvedTitle,
+                    company = resolvedCompany,
+                    location = DedupHasher.computeContentHash(jdText).take(16)
+                ),
+                title = resolvedTitle,
+                company = resolvedCompany,
+                location = activeCv.location.ifBlank { "Specified in JD" },
+                aboutJob = jdText,
+                sources = listOf(JobSource.MANUAL_IMPORT.displayName)
             )
 
             val cvText = activeCv.buildAugmentedCvText()
-            val evaluated = mutableListOf<JobDomain>()
-            val chunks = jobs.chunked(PipelineOrchestrator.SCORE_BATCH_SIZE)
-            try {
-                for ((chunkIdx, chunk) in chunks.withIndex()) {
-                    _manualImportState.value = _manualImportState.value.copy(
-                        statusMessage = "Batch scoring ${chunk.size} imported job(s) (${chunkIdx + 1}/${chunks.size})..."
-                    )
-                    val batchScores = llmClient.getBatchMatchScores(cvText, chunk)
-                    for (job in chunk) {
-                        val scoreRes = batchScores[job.dedupKey] ?: continue
-                        val scored = job.copy(
-                            matchScore = scoreRes.score,
-                            matchExplanation = scoreRes.explanation,
-                            isRecommended = scoreRes.score > 6,
-                            cvHashAtEval = activeCv.cvHash,
-                            inputTokens = scoreRes.inputTokens,
-                            outputTokens = scoreRes.outputTokens,
-                            costUsd = scoreRes.costUsd
-                        )
-                        val saved = repository.upsertMergingSources(scored)
-                        evaluated.add(saved)
-                    }
+            val (matchedKeywords, missingKeywords) = OfflineKeywordMatcher.extractKeywordBreakdown(
+                cvText = cvText,
+                jobText = "$resolvedTitle $jdText"
+            )
+
+            val settings = appPreferences.getSettingsOnce()
+            val hasApiKey = secureVault.hasApiKey(settings.provider)
+            var usedAi = false
+            var fallbackNote = ""
+
+            val scoreResult: MatchScoreResult = if (hasApiKey) {
+                try {
+                    usedAi = true
+                    llmClient.getMatchScore(cvText, candidateJob)
+                } catch (e: BudgetExceededException) {
+                    usedAi = false
+                    fallbackNote = " (${e.message ?: "Budget limit reached"}; scored offline)"
+                    OfflineKeywordMatcher.scoreJob(cvText, candidateJob, resolvedTitle)
+                } catch (t: Throwable) {
+                    usedAi = false
+                    fallbackNote = " (AI unavailable: ${t.message?.take(80) ?: "error"}; scored offline)"
+                    OfflineKeywordMatcher.scoreJob(cvText, candidateJob, resolvedTitle)
                 }
-                refreshMatchesPage(showSpinner = false)
-                _manualImportState.value = _manualImportState.value.copy(
-                    evaluatedJobs = evaluated,
-                    isEvaluating = false,
-                    showScopeActionSheet = true,
-                    statusMessage = "Evaluated ${evaluated.size} jobs: ${evaluated.count { it.isRecommended }} aligned (>6), ${evaluated.count { !it.isRecommended }} non-aligned (<=6)."
-                )
-            } catch (e: RateLimitExhaustedException) {
-                // Save remaining un-evaluated imported jobs so nothing is lost
-                val evaluatedKeys = evaluated.map { it.dedupKey }.toSet()
-                jobs.filter { it.dedupKey !in evaluatedKeys }.forEach { repository.upsertMergingSources(it) }
-                _manualImportState.value = _manualImportState.value.copy(
-                    evaluatedJobs = evaluated,
-                    isEvaluating = false,
-                    showScopeActionSheet = evaluated.isNotEmpty(),
-                    statusMessage = "Rate limit reached after 5 retries. Saved ${evaluated.size} scored + ${jobs.size - evaluated.size} pending jobs to DB."
-                )
-                notifyUser("Rate limit reached — progress saved. Run Match-Only or switch provider to finish.")
-            } catch (e: BudgetExceededException) {
-                _manualImportState.value = _manualImportState.value.copy(
-                    evaluatedJobs = evaluated,
-                    isEvaluating = false,
-                    showScopeActionSheet = evaluated.isNotEmpty(),
-                    statusMessage = e.message ?: "Budget cap reached during batch evaluation."
-                )
-            } catch (t: Throwable) {
-                _manualImportState.value = _manualImportState.value.copy(
-                    evaluatedJobs = evaluated,
-                    isEvaluating = false,
-                    statusMessage = "Evaluation stopped: ${t.message}"
-                )
+            } else {
+                OfflineKeywordMatcher.scoreJob(cvText, candidateJob, resolvedTitle)
             }
+
+            val finalExplanation = (scoreResult.explanation + fallbackNote).trim()
+            val evalHash = if (usedAi) activeCv.cvHash else "offline:${activeCv.cvHash}"
+            val scoredJob = candidateJob.copy(
+                matchScore = scoreResult.score,
+                matchExplanation = finalExplanation,
+                isRecommended = scoreResult.score > 6,
+                cvHashAtEval = evalHash,
+                inputTokens = scoreResult.inputTokens,
+                outputTokens = scoreResult.outputTokens,
+                costUsd = scoreResult.costUsd
+            )
+            val savedJob = repository.upsertMergingSources(scoredJob)
+            refreshMatchesPage(showSpinner = false)
+
+            _manualImportState.value = _manualImportState.value.copy(
+                analyzedJob = savedJob,
+                matchScore = scoreResult.score,
+                scoreExplanation = finalExplanation,
+                isAiScored = usedAi,
+                matchedKeywords = matchedKeywords,
+                missingKeywords = missingKeywords,
+                isAnalyzing = false,
+                awaitGenerateConfirmation = true,
+                generatedBundleJob = null,
+                missingApiKeyForGeneration = false,
+                statusMessage = "Resume score is ${scoreResult.score}/10. Do you want to generate a tailored resume for this job?"
+            )
         }
     }
 
-    fun dismissImportScopeSheet() {
-        _manualImportState.value = _manualImportState.value.copy(showScopeActionSheet = false)
-    }
+    fun confirmGenerateTailoredResume() {
+        val state = _manualImportState.value
+        val targetJob = state.analyzedJob ?: return
+        if (state.isGeneratingResume) return
 
-    fun generateDocsForImportedBatch(alignedOnly: Boolean) {
         viewModelScope.launch {
-            _manualImportState.value = _manualImportState.value.copy(
-                showScopeActionSheet = false,
-                isGeneratingBatch = true
-            )
             val activeCv = repository.getActiveCvOnce()
             if (activeCv == null) {
-                _manualImportState.value = _manualImportState.value.copy(isGeneratingBatch = false)
-                notifyUser("Active CV profile required.")
+                val msg = "Please upload or create an active CV profile first."
+                _manualImportState.value = _manualImportState.value.copy(statusMessage = msg)
+                notifyUser(msg)
                 return@launch
             }
-            val targets = if (alignedOnly) {
-                _manualImportState.value.alignedJobs
-            } else {
-                _manualImportState.value.evaluatedJobs
-            }
 
-            if (targets.isEmpty()) {
+            val settings = appPreferences.getSettingsOnce()
+            if (!secureVault.hasApiKey(settings.provider)) {
+                val msg = "No ${settings.provider.displayName} API key saved. Add your API key in Settings, then tap Yes to generate."
                 _manualImportState.value = _manualImportState.value.copy(
-                    isGeneratingBatch = false,
-                    statusMessage = "No matching jobs in selected scope."
+                    missingApiKeyForGeneration = true,
+                    statusMessage = msg
                 )
+                notifyUser(msg)
                 return@launch
             }
 
-            var generated = 0
+            _manualImportState.value = _manualImportState.value.copy(
+                isGeneratingResume = true,
+                missingApiKeyForGeneration = false,
+                statusMessage = "Generating tailored CV (PDF, DOCX, LaTeX) & cover letter..."
+            )
+
             try {
-                for ((idx, job) in targets.withIndex()) {
-                    _manualImportState.value = _manualImportState.value.copy(
-                        statusMessage = "Generating ATS kit ${idx + 1}/${targets.size}: ${job.company}..."
-                    )
-                    repository.generateTailoredKitForJob(job, activeCv)
-                    generated++
-                }
+                val ensuredSaved = repository.upsertMergingSources(targetJob)
+                val updated = repository.generateTailoredKitForJob(
+                    job = ensuredSaved,
+                    profile = activeCv,
+                    forceRegenerate = true
+                )
                 refreshBundles()
                 refreshMatchesPage(showSpinner = false)
                 _manualImportState.value = _manualImportState.value.copy(
-                    isGeneratingBatch = false,
-                    statusMessage = "Generated $generated tailored kit(s)! Open the Vault tab to view & share."
+                    analyzedJob = updated,
+                    isGeneratingResume = false,
+                    awaitGenerateConfirmation = false,
+                    generatedBundleJob = updated,
+                    statusMessage = "Tailored resume generated (ATS ${updated.atsScore ?: "--"}%)! Open Vault to preview or export."
                 )
-                notifyUser("Generated $generated tailored document bundle(s)")
+                notifyUser("Tailored resume ready (ATS ${updated.atsScore ?: "--"}%)")
+            } catch (e: MissingApiKeyException) {
+                _manualImportState.value = _manualImportState.value.copy(
+                    isGeneratingResume = false,
+                    missingApiKeyForGeneration = true,
+                    statusMessage = e.message ?: "Add your API key in Settings first."
+                )
+                notifyUser(e.message ?: "API key missing")
             } catch (e: BudgetExceededException) {
-                refreshBundles()
                 _manualImportState.value = _manualImportState.value.copy(
-                    isGeneratingBatch = false,
-                    statusMessage = "Halted after $generated kits: ${e.message}"
+                    isGeneratingResume = false,
+                    statusMessage = e.message ?: "Session budget limit reached."
                 )
+                notifyUser(e.message ?: "Budget limit reached")
             } catch (t: Throwable) {
-                refreshBundles()
+                val msg = "Failed to generate tailored resume: ${t.message}"
                 _manualImportState.value = _manualImportState.value.copy(
-                    isGeneratingBatch = false,
-                    statusMessage = "Batch generation stopped after $generated kits: ${t.message}"
+                    isGeneratingResume = false,
+                    statusMessage = msg
                 )
+                notifyUser(msg)
             }
         }
+    }
+
+    fun declineGenerateTailoredResume() {
+        val score = _manualImportState.value.matchScore
+        _manualImportState.value = _manualImportState.value.copy(
+            awaitGenerateConfirmation = false,
+            statusMessage = if (score != null) {
+                "Skipped resume generation. Your score ($score/10) is saved."
+            } else {
+                ""
+            }
+        )
+    }
+
+    private fun extractRoleAndCompanyFromJd(jdText: String): Pair<String, String> {
+        val lines = jdText.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .take(8)
+            .toList()
+
+        var title = ""
+        var company = ""
+
+        for (line in lines) {
+            val titleMatch = Regex("""(?i)^(?:job\s*title|role|position|title)\s*[:\-]\s*(.+)$""").find(line)
+            if (titleMatch != null && title.isBlank()) {
+                title = titleMatch.groupValues[1].trim().take(72)
+            }
+            val companyMatch = Regex("""(?i)^(?:company|organization|employer)\s*[:\-]\s*(.+)$""").find(line)
+            if (companyMatch != null && company.isBlank()) {
+                company = companyMatch.groupValues[1].trim().take(60)
+            }
+        }
+
+        if (title.isBlank()) {
+            val firstLine = lines.firstOrNull().orEmpty()
+            val atSplit = Regex("""^(.{3,60}?)\s+(?:at|@)\s+(.{2,50})$""", RegexOption.IGNORE_CASE).find(firstLine)
+            if (atSplit != null) {
+                title = atSplit.groupValues[1].trim()
+                if (company.isBlank()) company = atSplit.groupValues[2].trim()
+            } else if (firstLine.length in 4..72 && !firstLine.endsWith(".")) {
+                title = firstLine
+            }
+        }
+
+        return title.ifBlank { "Target Role" } to company.ifBlank { "Custom JD" }
     }
 
     // -------------------------------------------------------------------------
@@ -860,6 +1013,18 @@ class JobPulseViewModel @Inject constructor(
     }
 
     suspend fun createZipForBundle(folderPath: String): File = repository.createBundleZip(folderPath)
+
+    fun deleteTailoredBundle(folderPath: String) {
+        viewModelScope.launch {
+            val deleted = repository.deleteTailoredBundle(folderPath)
+            refreshBundles()
+            if (deleted) {
+                notifyUser("Removed tailored bundle from Vault")
+            } else {
+                notifyUser("Could not remove tailored bundle")
+            }
+        }
+    }
 
     // -------------------------------------------------------------------------
     // CV & PROFILE MANAGER
@@ -897,7 +1062,7 @@ class JobPulseViewModel @Inject constructor(
                     location = draft.detectedLocation,
                     headline = draft.detectedHeadline,
                     educationSummary = draft.detectedEducation,
-                    certificationsSummary = "",
+                    certificationsSummary = draft.detectedCertifications,
                     isActive = isFirstResume
                 )
                 val saved = repository.saveCvProfile(profile, makeActive = isFirstResume)
@@ -919,10 +1084,15 @@ class JobPulseViewModel @Inject constructor(
         }
     }
 
-    fun saveCvProfile(profile: CvProfile, makeActive: Boolean = false) {
+    fun saveCvProfile(
+        profile: CvProfile,
+        makeActive: Boolean = false,
+        onSaved: (CvProfile) -> Unit = {}
+    ) {
         viewModelScope.launch {
-            repository.saveCvProfile(profile, makeActive)
-            notifyUser("Saved CV profile '${profile.label}'")
+            val saved = repository.saveCvProfile(profile, makeActive)
+            onSaved(saved)
+            notifyUser("Saved CV profile '${saved.label}'")
         }
     }
 
@@ -1085,6 +1255,10 @@ class JobPulseViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 val jobs = JobJsonNormalizer.normalizeJsonPayload(rawJson)
+                if (jobs.isEmpty()) {
+                    notifyUser("No valid jobs found in JSON file. Check the file format and try again.")
+                    return@launch
+                }
                 jobs.forEach { repository.upsertMergingSources(it) }
                 refreshMatchesPage(showSpinner = false)
                 val dest = if (repository.isMongoCloudPrimary()) "MongoDB (job_details)" else "session memory"

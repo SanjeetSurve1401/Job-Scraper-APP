@@ -160,13 +160,14 @@ class UnifiedLlmClient @Inject constructor(
 
         addTarget(primaryProvider, primaryModel, primaryKey)
 
-        // 1. Secondary Gemini models with separate quota pools (e.g., flash-lite)
+        // 1. Secondary Gemini models with separate quota pools (including 2.5 fallback if 3.x unavailable on key)
         if (primaryProvider == AiProvider.GEMINI) {
             listOf(
                 "gemini-3.5-flash-lite",
                 "gemini-3.8-flash",
                 "gemini-3-flash-preview",
-                "gemini-3.1-pro-preview"
+                "gemini-3.1-pro-preview",
+                "gemini-2.5-flash"
             ).forEach { addTarget(AiProvider.GEMINI, it, primaryKey) }
         }
 
@@ -297,14 +298,21 @@ class UnifiedLlmClient @Inject constructor(
     }
 
     // ------------------------------------------------------------------
-    // 2. Tailored CV Data Prompt (temp 0.3, strict anti-fabrication)
+    // 2. Tailored CV Data Prompt (Laszlo Bock XYZ, strict anti-fabrication)
     // ------------------------------------------------------------------
-    suspend fun getTailoredCvData(profile: CvProfile, job: JobDomain): Pair<TailoredCvData, TokenUsage> {
+    internal fun buildTailoredCvPrompts(profile: CvProfile, job: JobDomain): Pair<String, String> {
         val systemPrompt = """
-            You are an expert ATS Resume Writer operating under STRICT ANTI-FABRICATION RULES:
-            - NEVER invent jobs, companies, degrees, certifications, projects, dates, metrics, or skills not present in the candidate's CV.
+            You are an expert ATS Resume Writer using Laszlo Bock's XYZ impact formula ("Accomplished [X] as measured by [Y], by doing [Z]") under STRICT ANTI-FABRICATION RULES:
+            - NEVER invent jobs, companies, degrees, certifications, projects, dates, numeric metrics, or skills not present in the candidate's CV.
             - NEVER overwrite contact_info.location with the TARGET JOB's location. Always preserve the candidate's real current location from CANDIDATE PROFILE / MASTER CV.
-            - ONLY rephrase, reorder, and highlight genuine facts from the CV to align with the job's ATS keywords.
+            - PROFESSIONAL SUMMARY ("professional_summary"):
+              * Write a concise, high-impact 2 to 3 sentence pitch (~45-75 words) tailored directly to the target role.
+              * Weave together the candidate's strongest 1 to 2 verified XYZ wins (outcome [X], real metric or concrete scope [Y], and core technical/domain execution [Z]) aligned to the job description.
+            - WORK EXPERIENCE ("work_experience") & PROJECTS ("projects") BULLETS:
+              * Structure EVERY bullet around Laszlo Bock's XYZ formula: Outcome/Impact [X] + Evidence/Measurement [Y] + Method/Action/Stack [Z].
+              * Use strong, varied action verbs (e.g., Architected, Reduced, Accelerated, Automated, Engineered, Delivered, Streamlined) so [X], [Y], and [Z] read naturally without repeating literal "Accomplished ..." boilerplate on every line.
+              * Handling [Y] metrics strictly without fabrication: preserve exact numbers, percentages, latency/cost savings, or user/throughput counts whenever stated in the Master CV. When an item lacks exact numbers in the source CV, NEVER invent numbers—express [Y] using concrete qualitative scope or operational outcome grounded in the CV (e.g., "across end-to-end production releases", "eliminating manual regression bottlenecks", "supporting multi-module team workflows").
+              * Prioritize and reorder facts, keywords, and achievements to match the target job's ATS requirements without adding leading bullet symbols ("•" or "-").
             - Return ONLY valid JSON matching this exact schema:
             {
               "contact_info": {"name":"","email":"","phone":"","location":"","linkedin":"","github":"","headline":""},
@@ -329,20 +337,31 @@ class UnifiedLlmClient @Inject constructor(
             ${job.aboutJob.take(6000)}
         """.trimIndent()
 
+        return systemPrompt to userPrompt
+    }
+
+    suspend fun getTailoredCvData(profile: CvProfile, job: JobDomain): Pair<TailoredCvData, TokenUsage> {
+        val (systemPrompt, userPrompt) = buildTailoredCvPrompts(profile, job)
         val raw = completeJson(systemPrompt, userPrompt, 0.3, "tailor_cv", job.dedupKey)
         val cvData = parseTailoredCv(raw.text, profile)
         return cvData to TokenUsage(raw.inputTokens, raw.outputTokens, raw.costUsd)
     }
 
     // ------------------------------------------------------------------
-    // 3. Tailored Cover Letter Prompt (temp 0.3, strictly factual)
+    // 3. Tailored Cover Letter Prompt (XYZ highlights, strictly factual)
     // ------------------------------------------------------------------
-    suspend fun getTailoredCoverLetterData(profile: CvProfile, job: JobDomain): Pair<TailoredCoverLetterData, TokenUsage> {
-        val today = SimpleDateFormat("MMMM d, yyyy", Locale.US).format(Date())
+    internal fun buildTailoredCoverLetterPrompts(
+        profile: CvProfile,
+        job: JobDomain,
+        today: String,
+        tailoredCv: TailoredCvData? = null
+    ): Pair<String, String> {
         val systemPrompt = """
-            You are a professional career writer drafting a concise, strictly factual cover letter.
-            - NEVER fabricate experience, metrics, or skills not found in the candidate's CV.
+            You are a professional career writer drafting a concise, strictly factual cover letter aligned with Laszlo Bock's XYZ impact formula.
+            - NEVER fabricate experience, numbers, metrics, or skills not found in the candidate's CV or tailored resume highlights.
             - Keep it crisp, specific to the company and role, and under 320 words total.
+            - In opening_paragraph and body_paragraphs, highlight the candidate's strongest relevant XYZ achievements (outcome [X], verified metric or concrete operational scope [Y], and technical execution [Z]) using natural, persuasive prose—avoid passive duty summaries.
+            - Ensure every claim, role, project, and metric matches the TAILORED RESUME HIGHLIGHTS (when provided) and the MASTER CV.
             - Return ONLY valid JSON matching:
             {
               "recipient_name": "Hiring Manager",
@@ -358,18 +377,54 @@ class UnifiedLlmClient @Inject constructor(
             }
         """.trimIndent()
 
-        val userPrompt = """
-            MASTER CV:
-            ${profile.buildAugmentedCvText().take(8000)}
+        val highlightsBlock = tailoredCv?.let { cv ->
+            buildString {
+                if (cv.professionalSummary.isNotBlank()) {
+                    appendLine("Summary: ${cv.professionalSummary}")
+                }
+                cv.workExperience.take(3).forEach { exp ->
+                    val heading = listOf(exp.role, exp.company).filter { it.isNotBlank() }.joinToString(" @ ")
+                    if (exp.bullets.isNotEmpty()) {
+                        appendLine("Work ($heading):")
+                        exp.bullets.take(3).forEach { appendLine("- $it") }
+                    }
+                }
+                cv.projects.take(3).forEach { proj ->
+                    if (proj.bullets.isNotEmpty()) {
+                        appendLine("Project (${proj.name}):")
+                        proj.bullets.take(2).forEach { appendLine("- $it") }
+                    }
+                }
+            }.trim()
+        }.orEmpty()
 
-            TARGET JOB:
-            Title: ${job.title}
-            Company: ${job.company}
-            Location: ${job.location}
-            Description:
-            ${job.aboutJob.take(5000)}
-        """.trimIndent()
+        val userPrompt = buildString {
+            appendLine("MASTER CV:")
+            appendLine(profile.buildAugmentedCvText().take(8000))
+            if (highlightsBlock.isNotBlank()) {
+                appendLine()
+                appendLine("TAILORED RESUME HIGHLIGHTS (ALIGN COVER LETTER WITH THESE XYZ WINS):")
+                appendLine(highlightsBlock.take(3000))
+            }
+            appendLine()
+            appendLine("TARGET JOB:")
+            appendLine("Title: ${job.title}")
+            appendLine("Company: ${job.company}")
+            appendLine("Location: ${job.location}")
+            appendLine("Description:")
+            append(job.aboutJob.take(5000))
+        }
 
+        return systemPrompt to userPrompt
+    }
+
+    suspend fun getTailoredCoverLetterData(
+        profile: CvProfile,
+        job: JobDomain,
+        tailoredCv: TailoredCvData? = null
+    ): Pair<TailoredCoverLetterData, TokenUsage> {
+        val today = SimpleDateFormat("MMMM d, yyyy", Locale.US).format(Date())
+        val (systemPrompt, userPrompt) = buildTailoredCoverLetterPrompts(profile, job, today, tailoredCv)
         val raw = completeJson(systemPrompt, userPrompt, 0.3, "tailor_cover_letter", job.dedupKey)
         val cl = parseCoverLetter(raw.text, profile, job, today)
         return cl to TokenUsage(raw.inputTokens, raw.outputTokens, raw.costUsd)
@@ -487,7 +542,24 @@ class UnifiedLlmClient @Inject constructor(
                         )
                     }
 
-                    e.code == 404 || e.code == 503 -> {
+                    e.code == 401 || e.code == 403 -> {
+                        val altProviderIdx = (targetIdx + 1 until targets.size).firstOrNull {
+                            targets[it].provider != target.provider
+                        }
+                        if (altProviderIdx != null) {
+                            val next = targets[altProviderIdx]
+                            _llmEvents.tryEmit("Auth error HTTP ${e.code} on ${target.label} — switching to ${next.label}")
+                            targetIdx = altProviderIdx
+                            sameTarget429Hits = 0
+                        } else {
+                            throw IOException(
+                                "Authentication failed for ${target.provider.displayName} (HTTP ${e.code}). Check your API key in Settings.",
+                                e
+                            )
+                        }
+                    }
+
+                    e.code == 400 || e.code == 404 || e.code == 503 -> {
                         if (targetIdx + 1 < targets.size) {
                             val next = targets[targetIdx + 1]
                             _llmEvents.tryEmit("HTTP ${e.code} on ${target.model} — switching to ${next.label}")
@@ -594,6 +666,7 @@ class UnifiedLlmClient @Inject constructor(
                 "generationConfig",
                 JSONObject()
                     .put("temperature", temperature)
+                    .put("maxOutputTokens", 8192)
                     .put("responseMimeType", "application/json")
             )
         }
@@ -606,13 +679,16 @@ class UnifiedLlmClient @Inject constructor(
         )
 
         val root = JSONObject(respBody)
-        val text = root.optJSONArray("candidates")
-            ?.optJSONObject(0)
-            ?.optJSONObject("content")
-            ?.optJSONArray("parts")
-            ?.optJSONObject(0)
-            ?.optString("text")
-            .orEmpty()
+        val text = extractGeminiResponseText(root)
+        if (text.isBlank()) {
+            val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+            val finishReason = root.optJSONArray("candidates")?.optJSONObject(0)?.optString("finishReason").orEmpty()
+            val detail = listOf(blockReason, finishReason).filter { it.isNotBlank() }.joinToString(", ")
+            throw IOException(
+                "Gemini ($cleanModel) returned an empty response" +
+                    if (detail.isNotBlank()) " ($detail)." else "."
+            )
+        }
 
         val usage = root.optJSONObject("usageMetadata")
         val inTok = usage?.optInt("promptTokenCount", estimateTokens(systemPrompt + userPrompt))
@@ -656,10 +732,10 @@ class UnifiedLlmClient @Inject constructor(
         )
 
         val root = JSONObject(respBody)
-        val text = root.optJSONArray("content")
-            ?.optJSONObject(0)
-            ?.optString("text")
-            .orEmpty()
+        val text = extractClaudeResponseText(root)
+        if (text.isBlank()) {
+            throw IOException("Claude ($model) returned an empty response.")
+        }
         val usage = root.optJSONObject("usage")
         val inTok = usage?.optInt("input_tokens", estimateTokens(systemPrompt + userPrompt))
             ?: estimateTokens(systemPrompt + userPrompt)
@@ -667,6 +743,42 @@ class UnifiedLlmClient @Inject constructor(
             ?: estimateTokens(text)
         val cost = AiProvider.CLAUDE.estimateCostUsd(inTok, outTok)
         return RawLlmResponse(text, inTok, outTok, cost, AiProvider.CLAUDE, model)
+    }
+
+    internal fun extractGeminiResponseText(root: JSONObject): String {
+        val parts = root.optJSONArray("candidates")
+            ?.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?: return ""
+
+        val nonThoughtParts = mutableListOf<String>()
+        val fallbackParts = mutableListOf<String>()
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            val partText = part.optString("text")
+            if (partText.isBlank()) continue
+            fallbackParts.add(partText)
+            if (!part.optBoolean("thought", false)) {
+                nonThoughtParts.add(partText)
+            }
+        }
+        return (if (nonThoughtParts.isNotEmpty()) nonThoughtParts else fallbackParts)
+            .joinToString("\n")
+            .trim()
+    }
+
+    internal fun extractClaudeResponseText(root: JSONObject): String {
+        val contentArr = root.optJSONArray("content") ?: return ""
+        val textBlocks = mutableListOf<String>()
+        for (i in 0 until contentArr.length()) {
+            val block = contentArr.optJSONObject(i) ?: continue
+            val blockType = block.optString("type")
+            if (blockType == "thinking" || blockType == "redacted_thinking") continue
+            val blockText = block.optString("text")
+            if (blockText.isNotBlank()) textBlocks.add(blockText)
+        }
+        return textBlocks.joinToString("\n").trim()
     }
 
     // ==================================================================
@@ -806,7 +918,7 @@ class UnifiedLlmClient @Inject constructor(
                             role = w.optString("role"),
                             location = w.optString("location"),
                             dates = w.optString("dates"),
-                            bullets = w.optJSONArray("bullets").toStringList()
+                            bullets = w.optJSONArray("bullets").toCleanBulletList()
                         )
                     )
                 }
@@ -821,7 +933,7 @@ class UnifiedLlmClient @Inject constructor(
                             name = p.optString("name"),
                             techStack = p.optString("techStack").ifBlank { p.optString("tech_stack") },
                             dates = p.optString("dates"),
-                            bullets = p.optJSONArray("bullets").toStringList()
+                            bullets = p.optJSONArray("bullets").toCleanBulletList()
                         )
                     )
                 }
@@ -850,7 +962,7 @@ class UnifiedLlmClient @Inject constructor(
                 profile.certificationsSummary.split("\n", ",").map { it.trim() }.filter { it.isNotBlank() }
             }
 
-            TailoredCvData(
+            val parsedCv = TailoredCvData(
                 contactInfo = contact,
                 professionalSummary = obj.optString("professional_summary"),
                 skills = skillsMap,
@@ -859,24 +971,24 @@ class UnifiedLlmClient @Inject constructor(
                 education = eduList,
                 certifications = certs
             )
-        }.getOrElse {
-            TailoredCvData(
-                contactInfo = ContactInfo(
-                    name = authoritativeName,
-                    email = authoritativeEmail,
-                    phone = authoritativePhone,
-                    location = authoritativeLocation,
-                    linkedin = authoritativeLinkedin,
-                    github = authoritativeGithub,
-                    headline = authoritativeHeadline
-                ),
-                professionalSummary = profile.rawText.take(600)
+            if (parsedCv.professionalSummary.isBlank() &&
+                parsedCv.workExperience.isEmpty() &&
+                parsedCv.projects.isEmpty() &&
+                parsedCv.skills.isEmpty()
+            ) {
+                throw IllegalStateException("AI returned an empty tailored resume structure.")
+            }
+            parsedCv
+        }.getOrElse { err ->
+            throw IllegalStateException(
+                "Could not parse tailored resume JSON from AI response: ${err.message ?: "invalid JSON"}.",
+                err
             )
         }
         return parsed
     }
 
-    private fun parseCoverLetter(
+    internal fun parseCoverLetter(
         rawText: String,
         profile: CvProfile,
         job: JobDomain,
@@ -885,7 +997,7 @@ class UnifiedLlmClient @Inject constructor(
         val cleaned = extractJsonObject(rawText)
         return runCatching {
             val obj = JSONObject(cleaned)
-            TailoredCoverLetterData(
+            val result = TailoredCoverLetterData(
                 recipientName = obj.optString("recipient_name").ifBlank { "Hiring Manager" },
                 companyName = obj.optString("company_name").ifBlank { job.company },
                 date = obj.optString("date").ifBlank { today },
@@ -897,33 +1009,60 @@ class UnifiedLlmClient @Inject constructor(
                 signOff = obj.optString("sign_off").ifBlank { "Sincerely," },
                 senderName = obj.optString("sender_name").ifBlank { profile.fullName }
             )
-        }.getOrElse {
-            TailoredCoverLetterData(
-                companyName = job.company,
-                date = today,
-                subject = "Application for ${job.title}",
-                openingParagraph = "I am writing to express my interest in the ${job.title} position at ${job.company}.",
-                bodyParagraphs = listOf("My background and technical experience align closely with your team's objectives."),
-                closingParagraph = "Thank you for your time and consideration.",
-                senderName = profile.fullName
+            if (result.openingParagraph.isBlank() && result.bodyParagraphs.isEmpty()) {
+                throw IllegalStateException("AI returned empty cover letter paragraphs.")
+            }
+            result
+        }.getOrElse { err ->
+            throw IllegalStateException(
+                "Could not parse cover letter JSON from AI response: ${err.message ?: "invalid JSON"}.",
+                err
             )
         }
     }
 
     private fun extractJsonObject(raw: String): String {
         val stripped = raw
-            .replace("```json", "", ignoreCase = true)
+            .replace(Regex("```(?:json)?", RegexOption.IGNORE_CASE), "")
             .replace("```", "")
             .trim()
         val start = stripped.indexOf('{')
+        if (start < 0) return stripped
+
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in start until stripped.length) {
+            val ch = stripped[i]
+            when {
+                escaped -> escaped = false
+                ch == '\\' && inString -> escaped = true
+                ch == '"' -> inString = !inString
+                !inString && ch == '{' -> depth++
+                !inString && ch == '}' -> {
+                    depth--
+                    if (depth == 0) {
+                        return stripped.substring(start, i + 1)
+                    }
+                }
+            }
+        }
         val end = stripped.lastIndexOf('}')
-        return if (start >= 0 && end > start) stripped.substring(start, end + 1) else stripped
+        return if (end > start) stripped.substring(start, end + 1) else stripped
     }
 
     private fun JSONArray?.toStringList(): List<String> {
         if (this == null) return emptyList()
         return (0 until length()).mapNotNull { idx ->
             optString(idx)?.trim()?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun JSONArray?.toCleanBulletList(): List<String> {
+        return toStringList().mapNotNull { raw ->
+            raw.replace(Regex("""^(?:[•·▪◦●►▸\-*]+|\d+[.)])\s*"""), "")
+                .trim()
+                .takeIf { it.isNotBlank() }
         }
     }
 

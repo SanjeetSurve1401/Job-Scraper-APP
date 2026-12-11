@@ -1,206 +1,215 @@
 package com.example.ui.screens
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FolderCopy
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.theme.AmberTertiary
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.RoseDanger
 import com.example.ui.viewmodel.JobPulseViewModel
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ManualImportScreen(
-    viewModel: JobPulseViewModel
+    viewModel: JobPulseViewModel,
+    onNavigateToCv: () -> Unit = {},
+    onNavigateToVault: () -> Unit = {},
+    onNavigateToSettings: () -> Unit = {}
 ) {
-    val context = LocalContext.current
     val uiState by viewModel.manualImportState.collectAsStateWithLifecycle()
-
-    var inputMode by rememberSaveable { mutableIntStateOf(0) } // 0=File/JSON, 1=URL, 2=Glassdoor HTML
-    var rawText by rememberSaveable { mutableStateOf("") }
-    var jsonUrl by rememberSaveable { mutableStateOf("") }
-
-    val jsonFilePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-                rawText = content
-                if (inputMode == 2) {
-                    viewModel.importGlassdoorHtmlSnapshot(content)
-                } else {
-                    viewModel.parseManualJsonText(content)
-                }
-            }.onFailure {
-                viewModel.notifyUser("Failed to read file: ${it.message}")
-            }
-        }
-    }
+    val activeCv by viewModel.activeCvProfile.collectAsStateWithLifecycle()
 
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize().widthIn(max = 680.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 680.dp)
+                .testTag("jd_import_lazy_column"),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
                 Text(
-                    text = "Manual JSON / URL / HTML Import",
+                    text = "Analyze Job Description",
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Text(
-                    text = "Smart key normalization for diverse job feeds, ATS batch scoring, and selective document generation.",
+                    text = "Paste a job description to score your active resume and choose whether to generate a tailored CV & cover letter.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
+            // Active CV Banner
             item {
-                val labels = listOf("JSON / File", "JSON URL", "Glassdoor HTML")
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    labels.forEachIndexed { idx, label ->
-                        SegmentedButton(
-                            selected = inputMode == idx,
-                            onClick = { inputMode = idx },
-                            shape = SegmentedButtonDefaults.itemShape(idx, labels.size)
-                        ) {
-                            Text(label, style = MaterialTheme.typography.labelMedium)
+                Surface(
+                    onClick = onNavigateToCv,
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (activeCv != null) {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("jd_active_cv_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Description,
+                            contentDescription = null,
+                            tint = if (activeCv != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeCv?.let { "Active Resume: ${it.label}" } ?: "No Active Resume Selected",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = activeCv?.let {
+                                    "${it.fullName.ifBlank { "Candidate" }} • ${it.rawText.length} chars indexed"
+                                } ?: "Tap to upload or select a CV profile in the CV tab.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
             }
 
+            // Plain-text Job Description Input Card
             item {
-                ElevatedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                ElevatedCard(
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        when (inputMode) {
-                            1 -> {
-                                OutlinedTextField(
-                                    value = jsonUrl,
-                                    onValueChange = { jsonUrl = it },
-                                    label = { Text("JSON Endpoint URL (http:// or https://)") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth().testTag("manual_json_url_input")
-                                )
-                                Button(
-                                    onClick = { viewModel.fetchManualJsonUrl(jsonUrl) },
-                                    enabled = !uiState.isFetching && jsonUrl.isNotBlank(),
-                                    modifier = Modifier.fillMaxWidth().testTag("fetch_json_url_button")
-                                ) {
-                                    if (uiState.isFetching) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        Spacer(Modifier.width(8.dp))
-                                    } else {
-                                        Icon(Icons.Default.CloudDownload, contentDescription = null)
-                                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = uiState.roleTitle,
+                                onValueChange = viewModel::updateJdRoleTitle,
+                                label = { Text("Role (optional)") },
+                                placeholder = { Text("e.g. Android Engineer") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("jd_role_input")
+                            )
+                            OutlinedTextField(
+                                value = uiState.companyName,
+                                onValueChange = viewModel::updateJdCompanyName,
+                                label = { Text("Company (optional)") },
+                                placeholder = { Text("e.g. Acme Corp") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("jd_company_input")
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = uiState.jdText,
+                            onValueChange = viewModel::updateJdText,
+                            label = { Text("Job Description") },
+                            placeholder = { Text("Paste the full job description, responsibilities, and required skills here...") },
+                            minLines = 6,
+                            maxLines = 12,
+                            trailingIcon = {
+                                if (uiState.jdText.isNotBlank()) {
+                                    IconButton(
+                                        onClick = viewModel::clearManualImport,
+                                        modifier = Modifier.testTag("clear_jd_button")
+                                    ) {
+                                        Icon(Icons.Default.Clear, contentDescription = "Clear job description")
                                     }
-                                    Text("Fetch & Normalize JSON URL")
                                 }
-                            }
-                            else -> {
-                                OutlinedButton(
-                                    onClick = {
-                                        val mimeTypes = if (inputMode == 2) {
-                                            arrayOf("text/html", "text/plain", "*/*")
-                                        } else {
-                                            arrayOf("application/json", "text/plain", "*/*")
-                                        }
-                                        jsonFilePicker.launch(mimeTypes)
-                                    },
-                                    modifier = Modifier.fillMaxWidth().testTag("pick_import_file_button")
-                                ) {
-                                    Icon(Icons.Default.FileOpen, contentDescription = null)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(if (inputMode == 2) "Pick Saved Glassdoor .html File" else "Pick .json File via SAF")
-                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("jd_text_input")
+                        )
 
-                                OutlinedTextField(
-                                    value = rawText,
-                                    onValueChange = { rawText = it },
-                                    label = {
-                                        Text(
-                                            if (inputMode == 2) "Or paste Glassdoor HTML source"
-                                            else "Or paste raw JSON (array, object, or wrapped)"
-                                        )
-                                    },
-                                    minLines = 5,
-                                    maxLines = 10,
-                                    modifier = Modifier.fillMaxWidth().testTag("manual_raw_json_input")
+                        Button(
+                            onClick = { viewModel.analyzeJobDescription() },
+                            enabled = uiState.jdText.isNotBlank() && !uiState.isAnalyzing && !uiState.isGeneratingResume,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("analyze_jd_button")
+                        ) {
+                            if (uiState.isAnalyzing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
                                 )
-
-                                Button(
-                                    onClick = {
-                                        if (inputMode == 2) {
-                                            viewModel.importGlassdoorHtmlSnapshot(rawText)
-                                        } else {
-                                            viewModel.parseManualJsonText(rawText)
-                                        }
-                                    },
-                                    enabled = rawText.isNotBlank(),
-                                    modifier = Modifier.fillMaxWidth().testTag("normalize_json_button")
-                                ) {
-                                    Icon(Icons.Default.Code, contentDescription = null)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(if (inputMode == 2) "Parse Glassdoor RSC Snapshot" else "Normalize & Preview Jobs")
-                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text("Analyzing Resume Score...")
+                            } else {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Analyze Resume Score")
                             }
                         }
 
@@ -221,199 +230,312 @@ fun ManualImportScreen(
                 }
             }
 
-            // Preview / Evaluate CTA
-            if (uiState.previewJobs.isNotEmpty()) {
+            // Score & Feedback Card
+            uiState.matchScore?.let { score ->
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    val isStrongFit = score > 6
+                    val scoreColor = when {
+                        score >= 7 -> EmeraldSuccess
+                        score >= 4 -> AmberTertiary
+                        else -> RoseDanger
+                    }
+                    val job = uiState.analyzedJob
+                    ElevatedCard(
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("jd_analysis_result_card")
                     ) {
-                        Button(
-                            onClick = { viewModel.evaluateImportedBatch() },
-                            enabled = !uiState.isEvaluating && !uiState.isGeneratingBatch,
-                            modifier = Modifier.weight(1f).height(50.dp).testTag("run_batch_eval_button")
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            if (uiState.isEvaluating || uiState.isGeneratingBatch) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                JdScoreRing(score = score)
+                                Spacer(Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isStrongFit) "Strong Resume Match" else "Needs Tailoring",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = scoreColor,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (job != null) {
+                                        Text(
+                                            text = "${job.title} • ${job.company}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    Text(
+                                        text = if (uiState.isAiScored) "Evaluated by AI" else "Evaluated via Keyword Matcher",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = scoreColor.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = "$score/10",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = scoreColor,
+                                        modifier = Modifier
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            .testTag("jd_score_value")
+                                    )
+                                }
+                            }
+
+                            if (uiState.scoreExplanation.isNotBlank()) {
+                                Text(
+                                    text = uiState.scoreExplanation,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                Text(if (uiState.isEvaluating) "Evaluating..." else "Generating...")
-                            } else {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Run ATS Batch Eval (${uiState.previewJobs.size})")
+                            }
+
+                            if (uiState.matchedKeywords.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Matched Skills (${uiState.matchedKeywords.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = EmeraldSuccess
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        uiState.matchedKeywords.take(12).forEach { skill ->
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = EmeraldSuccess.copy(alpha = 0.14f)
+                                            ) {
+                                                Text(
+                                                    text = skill,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = EmeraldSuccess,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (uiState.missingKeywords.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Missing / Gap Keywords (${uiState.missingKeywords.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AmberTertiary
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        uiState.missingKeywords.take(12).forEach { skill ->
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = AmberTertiary.copy(alpha = 0.15f)
+                                            ) {
+                                                Text(
+                                                    text = skill,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = AmberTertiary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Categorized Evaluation Results: Aligned (>6) vs Non-Aligned (<=6)
-            if (uiState.evaluatedJobs.isNotEmpty()) {
+            // Explicit Prompt Asking User Whether to Generate the Tailored Resume
+            if (uiState.awaitGenerateConfirmation && uiState.analyzedJob != null) {
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("jd_generate_prompt_card")
                     ) {
-                        Text(
-                            text = "Aligned Jobs (Score > 6): ${uiState.alignedJobs.size}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = EmeraldSuccess
-                        )
-                        FilledTonalButton(
-                            onClick = { viewModel.generateDocsForImportedBatch(alignedOnly = true) },
-                            enabled = !uiState.isGeneratingBatch && uiState.alignedJobs.isNotEmpty()
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text("Generate Aligned")
+                            Text(
+                                text = "Do you want to generate a tailored resume for this job?",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Generates a tailored ATS resume (PDF, DOCX, LaTeX), cover letter, and ATS match breakdown in your Vault.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Button(
+                                    onClick = viewModel::confirmGenerateTailoredResume,
+                                    enabled = !uiState.isGeneratingResume,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("jd_confirm_generate_yes_button")
+                                ) {
+                                    if (uiState.isGeneratingResume) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Generating...")
+                                    } else {
+                                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Yes, Generate")
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = viewModel::declineGenerateTailoredResume,
+                                    enabled = !uiState.isGeneratingResume,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("jd_confirm_generate_no_button")
+                                ) {
+                                    Text("No, Skip")
+                                }
+                            }
+
+                            if (uiState.missingApiKeyForGeneration) {
+                                FilledTonalButton(
+                                    onClick = onNavigateToSettings,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("jd_open_settings_button")
+                                ) {
+                                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Open Settings to Add API Key")
+                                }
+                            }
                         }
                     }
                 }
-
-                items(uiState.alignedJobs, key = { "aligned_${it.dedupKey}" }) { job ->
-                    ImportJobPreviewRow(
-                        title = job.title,
-                        company = job.company,
-                        location = job.location,
-                        salary = job.salary,
-                        score = job.matchScore,
-                        explanation = job.matchExplanation
-                    )
-                }
-
-                if (uiState.nonAlignedJobs.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "Non-Aligned Jobs (Score <= 6): ${uiState.nonAlignedJobs.size}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = AmberTertiary,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                    }
-                    items(uiState.nonAlignedJobs, key = { "non_${it.dedupKey}" }) { job ->
-                        ImportJobPreviewRow(
-                            title = job.title,
-                            company = job.company,
-                            location = job.location,
-                            salary = job.salary,
-                            score = job.matchScore,
-                            explanation = job.matchExplanation
-                        )
-                    }
-                }
-            } else if (uiState.previewJobs.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "Normalized Preview (${uiState.previewJobs.size})",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                }
-                items(uiState.previewJobs, key = { "prev_${it.dedupKey}" }) { job ->
-                    ImportJobPreviewRow(
-                        title = job.title,
-                        company = job.company,
-                        location = job.location,
-                        salary = job.salary,
-                        score = null,
-                        explanation = job.aboutJob.take(140)
-                    )
-                }
             }
-        }
-    }
 
-    // Interactive Scope Action Sheet
-    if (uiState.showScopeActionSheet) {
-        ModalBottomSheet(onDismissRequest = viewModel::dismissImportScopeSheet) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Select Document Generation Scope",
-                    style = MaterialTheme.typography.titleLarge
-                )
-                Text(
-                    text = "${uiState.alignedJobs.size} Aligned (>6)  •  ${uiState.nonAlignedJobs.size} Non-Aligned (<=6)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Button(
-                    onClick = { viewModel.generateDocsForImportedBatch(alignedOnly = true) },
-                    enabled = uiState.alignedJobs.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth().height(50.dp).testTag("gen_docs_aligned_only_button")
-                ) {
-                    Text("Generate Docs for Aligned Jobs Only (Recommended)")
+            // Generated Bundle Confirmation Card
+            uiState.generatedBundleJob?.let { readyJob ->
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = EmeraldSuccess.copy(alpha = 0.14f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("jd_generated_success_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = EmeraldSuccess
+                                )
+                                Text(
+                                    text = "Tailored Resume Ready • ATS ${readyJob.atsScore ?: "--"}%",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = EmeraldSuccess,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = "Your tailored CV, cover letter, and LaTeX source for ${readyJob.title} @ ${readyJob.company} are saved.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Button(
+                                onClick = onNavigateToVault,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("jd_open_vault_button")
+                            ) {
+                                Icon(Icons.Default.FolderCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Open in Vault")
+                            }
+                        }
+                    }
                 }
-
-                FilledTonalButton(
-                    onClick = { viewModel.generateDocsForImportedBatch(alignedOnly = false) },
-                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("gen_docs_all_jobs_button")
-                ) {
-                    Text("Generate Docs for All Jobs (${uiState.evaluatedJobs.size})")
-                }
-
-                Spacer(Modifier.height(16.dp))
             }
         }
     }
 }
 
 @Composable
-private fun ImportJobPreviewRow(
-    title: String,
-    company: String,
-    location: String,
-    salary: String,
-    score: Int?,
-    explanation: String
-) {
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth()
+private fun JdScoreRing(score: Int) {
+    val normalized = (score / 10f).coerceIn(0f, 1f)
+    val ringColor = when {
+        score >= 7 -> EmeraldSuccess
+        score >= 4 -> AmberTertiary
+        else -> RoseDanger
+    }
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+
+    Box(
+        modifier = Modifier.size(56.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (score != null) {
-                    Text(
-                        text = "$score/10",
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = if (score > 6) EmeraldSuccess else AmberTertiary
-                    )
-                }
-            }
-            Text(
-                text = listOf(company, location, salary).filter { it.isNotBlank() }.joinToString(" • "),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val stroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
+            drawArc(
+                color = trackColor,
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = stroke
             )
-            if (explanation.isNotBlank()) {
-                Text(
-                    text = explanation,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            drawArc(
+                color = ringColor,
+                startAngle = -90f,
+                sweepAngle = 360f * normalized,
+                useCenter = false,
+                style = stroke
+            )
         }
+        Text(
+            text = "$score/10",
+            fontFamily = JetBrainsMonoFontFamily,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = ringColor
+        )
     }
 }

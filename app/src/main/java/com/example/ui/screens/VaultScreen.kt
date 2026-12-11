@@ -21,12 +21,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -34,6 +38,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,7 +63,9 @@ import com.example.ui.components.ShareUtils
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.viewmodel.JobPulseViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -69,6 +76,7 @@ fun VaultScreen(viewModel: JobPulseViewModel) {
 
     var previewPdfFile by remember { mutableStateOf<File?>(null) }
     var previewCodeFile by remember { mutableStateOf<Pair<String, File>?>(null) }
+    var pendingDeleteBundle by remember { mutableStateOf<TailoredBundleInfo?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshBundles()
@@ -130,17 +138,24 @@ fun VaultScreen(viewModel: JobPulseViewModel) {
                         bundle = bundle,
                         onOpenPdf = { path -> previewPdfFile = File(path) },
                         onOpenText = { title, path -> previewCodeFile = title to File(path) },
-                        onShareFile = { path, mime -> ShareUtils.shareFile(context, File(path), mime) },
+                        onShareFile = { path, mime ->
+                            if (!ShareUtils.shareFile(context, File(path), mime)) {
+                                viewModel.notifyUser("Could not share file (missing file or no app available).")
+                            }
+                        },
                         onShareZip = {
                             scope.launch {
                                 runCatching {
                                     val zip = viewModel.createZipForBundle(bundle.folderPath)
-                                    ShareUtils.shareFile(context, zip, "application/zip")
+                                    if (!ShareUtils.shareFile(context, zip, "application/zip")) {
+                                        viewModel.notifyUser("No app available to share ZIP bundle.")
+                                    }
                                 }.onFailure {
                                     viewModel.notifyUser("ZIP export failed: ${it.message}")
                                 }
                             }
-                        }
+                        },
+                        onDelete = { pendingDeleteBundle = bundle }
                     )
                 }
             }
@@ -156,7 +171,12 @@ fun VaultScreen(viewModel: JobPulseViewModel) {
     }
 
     previewCodeFile?.let { (title, file) ->
-        val text = remember(file) { runCatching { file.readText() }.getOrDefault("") }
+        var text by remember(file) { mutableStateOf("Loading...") }
+        LaunchedEffect(file) {
+            text = withContext(Dispatchers.IO) {
+                runCatching { file.readText() }.getOrDefault("Unable to read file.")
+            }
+        }
         CodeTextPreviewDialog(
             title = title,
             content = text,
@@ -164,6 +184,36 @@ fun VaultScreen(viewModel: JobPulseViewModel) {
             mimeType = "text/plain",
             onCopied = { viewModel.notifyUser("Copied $title to clipboard") },
             onDismiss = { previewCodeFile = null }
+        )
+    }
+
+    pendingDeleteBundle?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteBundle = null },
+            title = { Text("Delete Tailored Bundle?") },
+            text = {
+                Text("Delete all generated files (PDF, DOCX, LaTeX, JSON) for '${target.jobTitle}' from your Vault?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteBundle = null
+                        viewModel.deleteTailoredBundle(target.folderPath)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_delete_bundle_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteBundle = null },
+                    modifier = Modifier.testTag("cancel_delete_bundle_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 }
@@ -175,7 +225,8 @@ private fun BundleVaultCard(
     onOpenPdf: (String) -> Unit,
     onOpenText: (String, String) -> Unit,
     onShareFile: (String, String) -> Unit,
-    onShareZip: () -> Unit
+    onShareZip: () -> Unit,
+    onDelete: () -> Unit
 ) {
     ElevatedCard(
         shape = RoundedCornerShape(18.dp),
@@ -239,6 +290,16 @@ private fun BundleVaultCard(
                                 )
                             }
                         }
+                    }
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.testTag("delete_vault_bundle_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Delete tailored bundle",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

@@ -60,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -98,20 +99,22 @@ import java.util.Locale
 import kotlin.math.abs
 
 object ShareUtils {
-    fun shareFile(context: Context, file: File, mimeType: String) {
-        if (!file.exists()) return
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            file
-        )
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, file.name)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(intent, "Share ${file.name}"))
+    fun shareFile(context: Context, file: File, mimeType: String): Boolean {
+        if (!file.exists()) return false
+        return runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, file.name)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share ${file.name}"))
+        }.isSuccess
     }
 
     /**
@@ -255,6 +258,15 @@ fun PdfPreviewDialog(
         }
         loading = false
         rendered.onSuccess { pages = it }.onFailure { errorMsg = it.message }
+    }
+
+    DisposableEffect(pages) {
+        val currentPages = pages
+        onDispose {
+            currentPages.forEach { bmp ->
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
     }
 
     Dialog(

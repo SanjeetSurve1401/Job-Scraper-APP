@@ -123,6 +123,15 @@ class DocumentGenerator @Inject constructor(
         zipFile
     }
 
+    suspend fun deleteBundle(folderPath: String): Boolean = withContext(Dispatchers.IO) {
+        if (folderPath.isBlank()) return@withContext false
+        val target = File(folderPath).canonicalFile
+        val root = bundlesRoot.canonicalFile
+        if (!target.exists() || !target.isDirectory) return@withContext false
+        if (target == root || !target.path.startsWith(root.path + File.separator)) return@withContext false
+        target.deleteRecursively()
+    }
+
     // =========================================================================
     // A4 ATS-READABLE CV PDF RENDERER (595x842 pt, 0.5" = 36pt margins)
     // =========================================================================

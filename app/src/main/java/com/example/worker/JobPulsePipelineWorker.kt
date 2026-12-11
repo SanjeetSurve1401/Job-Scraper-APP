@@ -77,8 +77,39 @@ class JobPulsePipelineWorker(
 
         return when (finalState.stage) {
             PipelineStage.COMPLETED, PipelineStage.BUDGET_STOPPED, PipelineStage.CANCELLED -> Result.success()
+            PipelineStage.RATE_LIMITED_PAUSED -> Result.retry()
+            PipelineStage.FAILED -> {
+                if (isTransientFailure(finalState)) {
+                    Result.retry()
+                } else {
+                    Result.failure(Data.Builder().putString(KEY_ERROR, finalState.message).build())
+                }
+            }
             else -> Result.failure(Data.Builder().putString(KEY_ERROR, finalState.message).build())
         }
+    }
+
+    private fun isTransientFailure(state: PipelineProgress): Boolean {
+        if (state.actionHint == PipelineOrchestrator.ACTION_MISSING_CV ||
+            state.actionHint == PipelineOrchestrator.ACTION_MISSING_API_KEY
+        ) {
+            return false
+        }
+        if (state.actionHint == PipelineOrchestrator.ACTION_RATE_LIMITED) {
+            return true
+        }
+        val msg = state.message.lowercase()
+        val nonRecoverableHints = listOf(
+            "api key", "missing cv", "active cv", "upload", "unauthorized", "401", "403", "invalid key"
+        )
+        if (nonRecoverableHints.any { msg.contains(it) }) return false
+
+        val transientHints = listOf(
+            "network", "timeout", "timed out", "dns", "unknown host", "connection",
+            "socket", "ioexception", "unreachable", "outage", "rate limit", "429",
+            "500", "502", "503", "504", "temporarily unavailable", "reset by peer"
+        )
+        return transientHints.any { msg.contains(it) }
     }
 
     private suspend fun reportProgress(progress: PipelineProgress) {

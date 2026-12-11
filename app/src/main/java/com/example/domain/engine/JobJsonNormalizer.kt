@@ -29,49 +29,52 @@ object JobJsonNormalizer {
         if (trimmed.isBlank()) return emptyList()
 
         val objects = mutableListOf<JSONObject>()
-        when {
-            trimmed.startsWith("[") -> {
-                val arr = JSONArray(trimmed)
-                for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)?.let { objects.add(it) }
-                }
-            }
-            trimmed.startsWith("{") -> {
-                val root = JSONObject(trimmed)
-                var unwrapped = false
-                for (wrapper in WRAPPER_KEYS) {
-                    val child = root.opt(wrapper)
-                    if (child is JSONArray) {
-                        for (i in 0 until child.length()) {
-                            child.optJSONObject(i)?.let { objects.add(it) }
-                        }
-                        unwrapped = true
-                        break
-                    } else if (child is JSONObject) {
-                        // Support nested wrapper e.g. { "data": { "jobs": [...] } }
-                        var deepFound = false
-                        for (innerKey in WRAPPER_KEYS) {
-                            val innerArr = child.optJSONArray(innerKey)
-                            if (innerArr != null) {
-                                for (i in 0 until innerArr.length()) {
-                                    innerArr.optJSONObject(i)?.let { objects.add(it) }
-                                }
-                                deepFound = true
-                                break
-                            }
-                        }
-                        if (!deepFound) objects.add(child)
-                        unwrapped = true
-                        break
+        val parsedOk = runCatching {
+            when {
+                trimmed.startsWith("[") -> {
+                    val arr = JSONArray(trimmed)
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { objects.add(it) }
                     }
                 }
-                if (!unwrapped) {
-                    objects.add(root)
+                trimmed.startsWith("{") -> {
+                    val root = JSONObject(trimmed)
+                    var unwrapped = false
+                    for (wrapper in WRAPPER_KEYS) {
+                        val child = root.opt(wrapper)
+                        if (child is JSONArray) {
+                            for (i in 0 until child.length()) {
+                                child.optJSONObject(i)?.let { objects.add(it) }
+                            }
+                            unwrapped = true
+                            break
+                        } else if (child is JSONObject) {
+                            // Support nested wrapper e.g. { "data": { "jobs": [...] } }
+                            var deepFound = false
+                            for (innerKey in WRAPPER_KEYS) {
+                                val innerArr = child.optJSONArray(innerKey)
+                                if (innerArr != null) {
+                                    for (i in 0 until innerArr.length()) {
+                                        innerArr.optJSONObject(i)?.let { objects.add(it) }
+                                    }
+                                    deepFound = true
+                                    break
+                                }
+                            }
+                            if (!deepFound) objects.add(child)
+                            unwrapped = true
+                            break
+                        }
+                    }
+                    if (!unwrapped) {
+                        objects.add(root)
+                    }
                 }
+                else -> return emptyList()
             }
-            else -> throw IllegalArgumentException("Input must be a JSON object or JSON array")
-        }
+        }.isSuccess
 
+        if (!parsedOk) return emptyList()
         return objects.mapNotNull { normalizeSingleObject(it, defaultSource) }
     }
 
@@ -238,11 +241,13 @@ object JobJsonNormalizer {
     private fun extractStringList(value: Any): List<String> {
         return when (value) {
             is JSONArray -> (0 until value.length()).mapNotNull { idx ->
+                if (value.isNull(idx)) return@mapNotNull null
                 val item = value.opt(idx)
+                if (item == null || item === JSONObject.NULL) return@mapNotNull null
                 when (item) {
                     is String -> item.trim().takeIf { it.isNotBlank() }
                     is JSONObject -> item.optString("text").ifBlank { item.optString("name") }.takeIf { it.isNotBlank() }
-                    else -> item?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                    else -> item.toString().trim().takeIf { it.isNotBlank() }
                 }
             }
             is String -> value.split("\n", ";").map { it.trim() }.filter { it.isNotBlank() }

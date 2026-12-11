@@ -10,6 +10,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.ai.BudgetExceededException
+import com.example.data.ai.MissingApiKeyException
 import com.example.data.ai.RateLimitExhaustedException
 import com.example.data.ai.UnifiedLlmClient
 import com.example.data.prefs.AppPreferences
@@ -18,6 +19,7 @@ import com.example.data.scraper.GlassdoorScraper
 import com.example.data.scraper.LinkedInScraper
 import com.example.domain.engine.JobVerifier
 import com.example.domain.engine.OfflineKeywordMatcher
+import com.example.domain.model.CvProfile
 import com.example.domain.model.JobDomain
 import com.example.domain.model.JobSource
 import com.example.domain.model.PipelineProgress
@@ -255,6 +257,45 @@ class PipelineOrchestrator @Inject constructor(
     }
 
     /**
+     * Tailors existing Recommended (>6) jobs that do not yet have complete bundles in the Vault.
+     */
+    fun launchTailorRecommendedInBackground(
+        limit: Int = 15,
+        onFinished: () -> Unit = {}
+    ) {
+        if (_progress.value.isRunning || activeJob?.isActive == true) return
+        cancelRequested = false
+        paused = false
+
+        val initMsg = "Preparing AI Tailored Resumes for pending Recommended (>6) jobs..."
+        _progress.value = PipelineProgress(
+            stage = PipelineStage.TAILORING,
+            message = initMsg,
+            progressFraction = 0.08f,
+            targetRecommended = limit,
+            isRunning = true,
+            isPaused = false,
+            recentLogs = listOf(formatLog(initMsg))
+        )
+        postProgressNotification(_progress.value)
+
+        activeJob = pipelineScope.launch {
+            try {
+                runTailorRecommendedOnly(limit) { p ->
+                    postProgressNotification(p)
+                }
+            } finally {
+                if (_progress.value.isRunning) {
+                    _progress.update {
+                        it.copy(isRunning = false, isPaused = false, rateLimitCountdownSec = 0)
+                    }
+                }
+                onFinished()
+            }
+        }
+    }
+
+    /**
      * Mode 1: Full Scrape -> Verify -> Batch Score (4-5 jobs/call) -> Save -> (Optional) Tailor Pipeline
      * On persistent HTTP 429 after all retries & failovers, persists all pending jobs and pauses cleanly
      * at the exact current batch/job so the user can Resume without losing progress.
@@ -302,6 +343,9 @@ class PipelineOrchestrator @Inject constructor(
         val maxPagesSafety = 30
         val seenThisRun = mutableSetOf<String>()
         var lastScraperNotes = ""
+        val cachedRecommendedToTailor = LinkedHashMap<String, JobDomain>()
+        val tailoredKeysThisRun = mutableSetOf<String>()
+        val tailorErrors = mutableListOf<String>()
 
         // Preload already-evaluated dedupKeys directly from MongoDB (when enabled) or local Room
         // so LinkedIn skips redundant JD HTTP fetches without loading full documents into RAM
@@ -496,14 +540,22 @@ class PipelineOrchestrator @Inject constructor(
 
                     if (!config.forceRescore && (alreadyHasValidAiScore || alreadyHasOfflineScore)) {
                         skippedCached++
-                        repository.upsertMergingSources(job)
+                        val mergedCached = repository.upsertMergingSources(job)
+                        if (config.autoTailorRecommended &&
+                            activeCv != null &&
+                            mergedCached.isRecommended &&
+                            !repository.hasCompleteBundle(mergedCached) &&
+                            mergedCached.dedupKey !in tailoredKeysThisRun
+                        ) {
+                            cachedRecommendedToTailor[mergedCached.dedupKey] = mergedCached
+                        }
                         publish(
                             _progress.value.copy(
                                 skippedCachedCount = skippedCached,
                                 recommendedCount = recommendedCount,
                                 verifiedCount = totalVerified,
                                 progressFraction = computeGoalStageProgress(0.60f),
-                                message = "Skipped previously saved job: ${job.title} (${cached!!.matchScore}/10)"
+                                message = "Skipped previously saved job: ${job.title} (${cached.matchScore}/10)"
                             ),
                             onProgressNotify
                         )
@@ -575,42 +627,16 @@ class PipelineOrchestrator @Inject constructor(
                     }
 
                     // If Auto-Tailor Recommended (>6) is ON, generate Tailored CV & Cover Letter kits with 429 protection
-                    if (config.autoTailorRecommended && activeCv != null) {
-                        for ((tailorIdx, recJob) in offlineRecommendedToTailor.withIndex()) {
-                            while (true) {
-                                checkPauseAndCancel()
-                                publish(
-                                    _progress.value.copy(
-                                        stage = PipelineStage.TAILORING,
-                                        isPaused = false,
-                                        actionHint = "",
-                                        recommendedCount = recommendedCount,
-                                        tailoredCount = tailoredCount,
-                                        sessionTokens = sessionTokens,
-                                        progressFraction = 0.94f,
-                                        message = "Tailoring CV & Cover Letter (${tailorIdx + 1}/${offlineRecommendedToTailor.size}): ${recJob.title}..."
-                                    ),
-                                    onProgressNotify
-                                )
-                                try {
-                                    val tailored = repository.generateTailoredKitForJob(recJob, activeCv)
-                                    tailoredCount++
-                                    sessionTokens += TokenUsage(
-                                        inputTokens = (tailored.inputTokens - recJob.inputTokens).coerceAtLeast(0),
-                                        outputTokens = (tailored.outputTokens - recJob.outputTokens).coerceAtLeast(0),
-                                        costUsd = (tailored.costUsd - recJob.costUsd).coerceAtLeast(0.0)
-                                    )
-                                    break
-                                } catch (e: RateLimitExhaustedException) {
-                                    pauseForRateLimit(
-                                        reason = "Rate limited while tailoring ${recJob.title}. All scraped & scored jobs are saved.",
-                                        savedCount = offlineRecommendedToTailor.size - tailorIdx,
-                                        onProgressNotify = onProgressNotify
-                                    )
-                                    checkPauseAndCancel()
-                                }
-                            }
-                        }
+                    if (config.autoTailorRecommended && activeCv != null && offlineRecommendedToTailor.isNotEmpty()) {
+                        val batchOutcome = tailorRecommendedBatch(
+                            jobs = offlineRecommendedToTailor,
+                            activeCv = activeCv,
+                            alreadyTailoredKeys = tailoredKeysThisRun,
+                            onProgressNotify = onProgressNotify
+                        )
+                        tailoredCount += batchOutcome.tailoredCount
+                        sessionTokens += batchOutcome.addedTokens
+                        tailorErrors.addAll(batchOutcome.errors)
                     }
                 } else {
                     // AI MODE: Batch AI Scoring (4-5 jobs per API call to cut rate limits by up to 5x!)
@@ -695,41 +721,18 @@ class PipelineOrchestrator @Inject constructor(
                         }
 
                         // Tailor recommended jobs with graceful pause-and-resume protection on 429
-                        for (recJob in chunkRecommendedToTailor) {
-                            while (true) {
-                                checkPauseAndCancel()
-                                publish(
-                                    _progress.value.copy(
-                                        stage = PipelineStage.TAILORING,
-                                        isPaused = false,
-                                        actionHint = "",
-                                        recommendedCount = recommendedCount,
-                                        tailoredCount = tailoredCount,
-                                        progressFraction = 0.95f,
-                                        message = "Tailoring CV & Cover Letter for ${recJob.title}..."
-                                    ),
-                                    onProgressNotify
-                                )
-                                try {
-                                    val tailored = repository.generateTailoredKitForJob(recJob, activeCv!!)
-                                    tailoredCount++
-                                    sessionTokens += TokenUsage(
-                                        inputTokens = (tailored.inputTokens - recJob.inputTokens).coerceAtLeast(0),
-                                        outputTokens = (tailored.outputTokens - recJob.outputTokens).coerceAtLeast(0),
-                                        costUsd = (tailored.costUsd - recJob.costUsd).coerceAtLeast(0.0)
-                                    )
-                                    break
-                                } catch (e: RateLimitExhaustedException) {
-                                    val remainingUnsaved = chunks.drop(chunkIdx + 1).flatten()
-                                    remainingUnsaved.forEach { repository.upsertMergingSources(it) }
-                                    pauseForRateLimit(
-                                        reason = "Rate limited while tailoring ${recJob.title}. All scores saved.",
-                                        savedCount = remainingUnsaved.size,
-                                        onProgressNotify = onProgressNotify
-                                    )
-                                    checkPauseAndCancel()
-                                }
-                            }
+                        if (config.autoTailorRecommended && activeCv != null && chunkRecommendedToTailor.isNotEmpty()) {
+                            val remainingUnsaved = chunks.drop(chunkIdx + 1).flatten()
+                            val batchOutcome = tailorRecommendedBatch(
+                                jobs = chunkRecommendedToTailor,
+                                activeCv = activeCv,
+                                alreadyTailoredKeys = tailoredKeysThisRun,
+                                pendingUnsavedJobsFor429 = remainingUnsaved,
+                                onProgressNotify = onProgressNotify
+                            )
+                            tailoredCount += batchOutcome.tailoredCount
+                            sessionTokens += batchOutcome.addedTokens
+                            tailorErrors.addAll(batchOutcome.errors)
                         }
                     }
                 }
@@ -738,19 +741,62 @@ class PipelineOrchestrator @Inject constructor(
                 pageNum++
             }
 
+            // If Auto-Tailor Recommended (>6) is ON and we still have quota (e.g. previously scraped cached jobs),
+            // tailor cached/existing recommended matches that do not yet have complete Vault kits.
+            if (config.autoTailorRecommended && activeCv != null && tailoredCount < config.limit) {
+                val remainingQuota = (config.limit - tailoredCount).coerceAtLeast(0)
+                val backfillMap = LinkedHashMap<String, JobDomain>()
+                cachedRecommendedToTailor.values
+                    .filter { it.dedupKey !in tailoredKeysThisRun && !repository.hasCompleteBundle(it) }
+                    .forEach { backfillMap[it.dedupKey] = it }
+                if (backfillMap.size < remainingQuota) {
+                    repository.getUntailoredRecommendedJobs(remainingQuota)
+                        .filter { it.dedupKey !in tailoredKeysThisRun }
+                        .forEach { backfillMap.putIfAbsent(it.dedupKey, it) }
+                }
+                val backfillList = backfillMap.values.take(remainingQuota)
+                if (backfillList.isNotEmpty()) {
+                    val batchOutcome = tailorRecommendedBatch(
+                        jobs = backfillList,
+                        activeCv = activeCv,
+                        alreadyTailoredKeys = tailoredKeysThisRun,
+                        onProgressNotify = onProgressNotify
+                    )
+                    tailoredCount += batchOutcome.tailoredCount
+                    sessionTokens += batchOutcome.addedTokens
+                    tailorErrors.addAll(batchOutcome.errors)
+                }
+            }
+
+            if (config.autoTailorRecommended && tailoredCount == 0 && tailorErrors.isNotEmpty()) {
+                return failAndPublish(
+                    "AI Tailored Resume failed: ${tailorErrors.first()}",
+                    onProgressNotify
+                )
+            }
+
+            val tailoredNote = if (config.autoTailorRecommended) {
+                if (tailoredCount > 0) " Generated $tailoredCount tailored resume kit(s) — open Vault to view."
+                else " No untailored >6 matches needed generation."
+            } else {
+                ""
+            }
+
             val summaryMessage = when {
-                totalScraped == 0 && lastScraperNotes.isNotBlank() ->
+                totalScraped == 0 && tailoredCount == 0 && lastScraperNotes.isNotBlank() ->
                     "No jobs fetched ($lastScraperNotes)"
-                totalVerified == 0 && totalScraped > 0 ->
+                tailoredCount > 0 && recommendedCount == 0 ->
+                    "Completed:$tailoredNote ($skippedCached cached)."
+                totalVerified == 0 && totalScraped > 0 && tailoredCount == 0 ->
                     "Scanned $totalScraped jobs, but 0 passed 3-gate verification for '${config.targetRole}' in '${config.location}' (${config.experience})."
                 recommendedCount >= config.limit ->
-                    "Completed: found $recommendedCount/${config.limit} new Recommended (>6) jobs (scanned $totalScraped listings, $totalVerified verified, $skippedCached cached)."
+                    "Completed: found $recommendedCount/${config.limit} new Recommended (>6) jobs (scanned $totalScraped listings, $totalVerified verified, $skippedCached cached).$tailoredNote"
                 totalScraped >= maxRawScrapedSafety ->
-                    "Reached 500-job scan cap: found $recommendedCount/${config.limit} new Recommended (>6) jobs ($totalVerified verified, $skippedCached cached)."
+                    "Reached 500-job scan cap: found $recommendedCount/${config.limit} new Recommended (>6) jobs ($totalVerified verified, $skippedCached cached).$tailoredNote"
                 consecutiveEmptyPages >= maxConsecutiveEmptyPages ->
-                    "Job boards reached end after $maxConsecutiveEmptyPages empty pages: found $recommendedCount/${config.limit} new Recommended (>6) jobs from $totalScraped scanned."
+                    "Job boards reached end after $maxConsecutiveEmptyPages empty pages: found $recommendedCount/${config.limit} new Recommended (>6) jobs from $totalScraped scanned.$tailoredNote"
                 else ->
-                    "Completed: found $recommendedCount/${config.limit} new Recommended (>6) jobs ($totalScored scored, $skippedCached cached)."
+                    "Completed: found $recommendedCount/${config.limit} new Recommended (>6) jobs ($totalScored scored, $skippedCached cached).$tailoredNote"
             }
 
             val doneState = _progress.value.copy(
@@ -772,6 +818,12 @@ class PipelineOrchestrator @Inject constructor(
             )
             publish(doneState, onProgressNotify)
             return doneState
+        } catch (e: MissingApiKeyException) {
+            return failAndPublish(
+                e.message ?: "No AI API key configured. Open Settings to add your key.",
+                onProgressNotify,
+                actionHint = ACTION_MISSING_API_KEY
+            )
         } catch (e: BudgetExceededException) {
             val budgetState = _progress.value.copy(
                 stage = PipelineStage.BUDGET_STOPPED,
@@ -796,6 +848,174 @@ class PipelineOrchestrator @Inject constructor(
         } catch (t: Throwable) {
             return failAndPublish(t.message ?: "Pipeline failed unexpectedly", onProgressNotify)
         }
+    }
+
+    suspend fun runTailorRecommendedOnly(
+        limit: Int = 15,
+        onProgressNotify: suspend (PipelineProgress) -> Unit = {}
+    ): PipelineProgress {
+        cancelRequested = false
+        paused = false
+
+        val activeCv = repository.getActiveCvOnce()
+            ?: return failAndPublish(
+                "Upload or create an active CV profile first in the CV tab.",
+                onProgressNotify,
+                actionHint = ACTION_MISSING_CV
+            )
+
+        val candidates = repository.getUntailoredRecommendedJobs(limit)
+        if (candidates.isEmpty()) {
+            val done = _progress.value.copy(
+                stage = PipelineStage.COMPLETED,
+                progressFraction = 1f,
+                isRunning = false,
+                isPaused = false,
+                rateLimitCountdownSec = 0,
+                actionHint = "",
+                message = "All Recommended (>6) matches already have tailored resumes in the Vault."
+            )
+            publish(done, onProgressNotify)
+            return done
+        }
+
+        val tailoredKeys = mutableSetOf<String>()
+        return try {
+            val outcome = tailorRecommendedBatch(
+                jobs = candidates,
+                activeCv = activeCv,
+                alreadyTailoredKeys = tailoredKeys,
+                onProgressNotify = onProgressNotify
+            )
+            if (outcome.tailoredCount == 0 && outcome.errors.isNotEmpty()) {
+                failAndPublish("AI Tailored Resume failed: ${outcome.errors.first()}", onProgressNotify)
+            } else {
+                val warnNote = if (outcome.errors.isNotEmpty()) " (${outcome.errors.size} failed)" else ""
+                val done = _progress.value.copy(
+                    stage = PipelineStage.COMPLETED,
+                    progressFraction = 1f,
+                    recommendedCount = candidates.size,
+                    targetRecommended = limit,
+                    tailoredCount = outcome.tailoredCount,
+                    sessionTokens = outcome.addedTokens,
+                    isRunning = false,
+                    isPaused = false,
+                    rateLimitCountdownSec = 0,
+                    actionHint = "",
+                    message = "Generated ${outcome.tailoredCount} tailored CV & Cover Letter kit(s)$warnNote — open Vault to view."
+                )
+                publish(done, onProgressNotify)
+                done
+            }
+        } catch (e: MissingApiKeyException) {
+            failAndPublish(
+                e.message ?: "No AI API key configured. Open Settings to add your key.",
+                onProgressNotify,
+                actionHint = ACTION_MISSING_API_KEY
+            )
+        } catch (e: BudgetExceededException) {
+            val state = _progress.value.copy(
+                stage = PipelineStage.BUDGET_STOPPED,
+                isRunning = false,
+                isPaused = false,
+                rateLimitCountdownSec = 0,
+                message = e.message ?: "Budget limit reached — halted safely."
+            )
+            publish(state, onProgressNotify)
+            state
+        } catch (_: CancellationException) {
+            val state = _progress.value.copy(
+                stage = PipelineStage.CANCELLED,
+                isRunning = false,
+                isPaused = false,
+                rateLimitCountdownSec = 0,
+                actionHint = "",
+                message = "Tailoring cancelled. Completed kits remain in Vault."
+            )
+            publish(state, onProgressNotify)
+            state
+        } catch (t: Throwable) {
+            failAndPublish(t.message ?: "Tailoring failed unexpectedly", onProgressNotify)
+        }
+    }
+
+    private data class TailorBatchOutcome(
+        val tailoredCount: Int,
+        val addedTokens: TokenUsage,
+        val errors: List<String>
+    )
+
+    private suspend fun tailorRecommendedBatch(
+        jobs: List<JobDomain>,
+        activeCv: CvProfile,
+        alreadyTailoredKeys: MutableSet<String>,
+        pendingUnsavedJobsFor429: List<JobDomain> = emptyList(),
+        onProgressNotify: suspend (PipelineProgress) -> Unit
+    ): TailorBatchOutcome {
+        var count = 0
+        var addedTokens = TokenUsage()
+        val errors = mutableListOf<String>()
+
+        for ((idx, recJob) in jobs.withIndex()) {
+            if (recJob.dedupKey in alreadyTailoredKeys) continue
+            while (true) {
+                checkPauseAndCancel()
+                val baseFraction = if (jobs.size > 1) {
+                    0.82f + (0.16f * ((idx + 1).toFloat() / jobs.size.toFloat()))
+                } else {
+                    0.94f
+                }
+                publish(
+                    _progress.value.copy(
+                        stage = PipelineStage.TAILORING,
+                        isPaused = false,
+                        actionHint = "",
+                        tailoredCount = _progress.value.tailoredCount,
+                        progressFraction = baseFraction.coerceIn(0.82f, 0.98f),
+                        message = "Tailoring CV & Cover Letter (${idx + 1}/${jobs.size}): ${recJob.title} @ ${recJob.company}..."
+                    ),
+                    onProgressNotify
+                )
+                try {
+                    val tailored = repository.generateTailoredKitForJob(recJob, activeCv)
+                    alreadyTailoredKeys.add(recJob.dedupKey)
+                    count++
+                    val deltaTokens = TokenUsage(
+                        inputTokens = (tailored.inputTokens - recJob.inputTokens).coerceAtLeast(0),
+                        outputTokens = (tailored.outputTokens - recJob.outputTokens).coerceAtLeast(0),
+                        costUsd = (tailored.costUsd - recJob.costUsd).coerceAtLeast(0.0)
+                    )
+                    addedTokens += deltaTokens
+                    _progress.update {
+                        it.copy(
+                            tailoredCount = it.tailoredCount + 1,
+                            sessionTokens = it.sessionTokens + deltaTokens
+                        )
+                    }
+                    break
+                } catch (e: RateLimitExhaustedException) {
+                    pendingUnsavedJobsFor429.forEach { repository.upsertMergingSources(it) }
+                    pauseForRateLimit(
+                        reason = "Rate limited while tailoring ${recJob.title}. All scores saved.",
+                        savedCount = pendingUnsavedJobsFor429.size + (jobs.size - idx),
+                        onProgressNotify = onProgressNotify
+                    )
+                    checkPauseAndCancel()
+                } catch (e: MissingApiKeyException) {
+                    throw e
+                } catch (e: BudgetExceededException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    val errMsg = t.message?.takeIf { it.isNotBlank() } ?: "Unknown error"
+                    errors.add("${recJob.title}: $errMsg")
+                    appendLiveLog("Tailor error (${recJob.title}): $errMsg")
+                    break
+                }
+            }
+        }
+        return TailorBatchOutcome(tailoredCount = count, addedTokens = addedTokens, errors = errors)
     }
 
     /**

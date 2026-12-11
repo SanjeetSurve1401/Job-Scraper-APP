@@ -116,14 +116,21 @@ fun DashboardScreen(
     var location by rememberSaveable { mutableStateOf(settings.defaultLocation) }
     var experience by rememberSaveable { mutableStateOf(stripYearsUnit(settings.defaultExperience)) }
     var scrapeLimit by rememberSaveable { mutableFloatStateOf(settings.defaultLimit.toFloat()) }
+    var hasUserEditedLimit by rememberSaveable { mutableStateOf(false) }
     var includeLinkedIn by rememberSaveable { mutableStateOf(true) }
     var includeGlassdoor by rememberSaveable { mutableStateOf(true) }
     var autoTailor by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(settings.defaultRole, settings.defaultLocation, settings.defaultExperience) {
+    LaunchedEffect(
+        settings.defaultRole,
+        settings.defaultLocation,
+        settings.defaultExperience,
+        settings.defaultLimit
+    ) {
         if (targetRole.isBlank()) targetRole = settings.defaultRole
         if (location.isBlank()) location = settings.defaultLocation
         if (experience.isBlank()) experience = stripYearsUnit(settings.defaultExperience)
+        if (!hasUserEditedLimit) scrapeLimit = settings.defaultLimit.coerceIn(1, 25).toFloat()
     }
 
     val context = LocalContext.current
@@ -442,7 +449,10 @@ fun DashboardScreen(
                             }
                             Slider(
                                 value = scrapeLimit,
-                                onValueChange = { scrapeLimit = it },
+                                onValueChange = {
+                                    hasUserEditedLimit = true
+                                    scrapeLimit = it
+                                },
                                 valueRange = 1f..25f,
                                 steps = 23,
                                 modifier = Modifier.testTag("scrape_limit_slider")
@@ -454,7 +464,14 @@ fun DashboardScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("AI Tailored Resume", style = MaterialTheme.typography.bodyMedium)
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("AI Tailored Resume", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = "Auto-generates ATS CV & Cover Letter for >6 matches",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Switch(
                                 checked = autoTailor,
                                 onCheckedChange = { autoTailor = it },
@@ -498,6 +515,27 @@ fun DashboardScreen(
                             Icon(Icons.Default.Search, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text(if (isPipelineBusy) "Scraping in Progress..." else "Scrape Jobs")
+                        }
+
+                        if (autoTailor && matchesPage.counts.recommended > 0) {
+                            FilledTonalButton(
+                                onClick = {
+                                    triggerPipelineImmediately {
+                                        viewModel.startTailorExistingRecommendedPipeline(
+                                            limit = scrapeLimit.roundToInt()
+                                        )
+                                    }
+                                },
+                                enabled = !isPipelineBusy,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("tailor_existing_recommended_button")
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Generate AI Tailored Resumes Now")
+                            }
                         }
                     }
                 }

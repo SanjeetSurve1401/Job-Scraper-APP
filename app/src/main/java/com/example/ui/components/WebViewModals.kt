@@ -523,6 +523,7 @@ fun FetchFullJdWebViewDialog(
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var progress by remember { mutableIntStateOf(0) }
+    var pageError by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -561,6 +562,17 @@ fun FetchFullJdWebViewDialog(
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.Default.Close, contentDescription = stringResource(R.string.content_desc_close))
                         }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                pageError = null
+                                webViewRef?.loadUrl(jobUrl)
+                            },
+                            modifier = Modifier.testTag("reload_jd_webview_button")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Reload page")
+                        }
                     }
                 )
             }
@@ -575,6 +587,41 @@ fun FetchFullJdWebViewDialog(
                         progress = { progress / 100f },
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+
+                pageError?.let { errMsg ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = errMsg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    pageError = null
+                                    webViewRef?.loadUrl(jobUrl)
+                                }
+                            ) {
+                                Text("Retry")
+                            }
+                        }
+                    }
                 }
 
                 AndroidView(
@@ -600,11 +647,39 @@ fun FetchFullJdWebViewDialog(
                                 }
                             }
                             webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    pageError = null
+                                }
+
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     view?.evaluateJavascript(
                                         "try { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }); } catch(e) {}",
                                         null
                                     )
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    if (request?.isForMainFrame == true) {
+                                        val desc = error?.description?.toString().orEmpty()
+                                        pageError = "Could not load page: ${desc.ifBlank { "Network error" }}"
+                                    }
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    errorResponse: WebResourceResponse?
+                                ) {
+                                    if (request?.isForMainFrame == true) {
+                                        val code = errorResponse?.statusCode ?: 0
+                                        if (code >= 400) {
+                                            pageError = "Server returned HTTP $code. Tap Retry or close."
+                                        }
+                                    }
                                 }
                             }
                             loadUrl(jobUrl)

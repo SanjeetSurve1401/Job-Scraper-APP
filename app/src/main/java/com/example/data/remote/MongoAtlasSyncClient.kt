@@ -485,12 +485,12 @@ class MongoAtlasSyncClient internal constructor(
         addIn: Int,
         addOut: Int,
         addCost: Double
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<Int> = withContext(Dispatchers.IO) {
         if (!isCloudPrimaryEnabled()) {
             return@withContext Result.failure(IllegalStateException("MONGODB_URI is not configured."))
         }
         runCatching {
-            commandExecutor.runCommand(
+            val resp = commandExecutor.runCommand(
                 uri = mongoUri,
                 database = databaseName,
                 command = bsonDoc {
@@ -527,7 +527,7 @@ class MongoAtlasSyncClient internal constructor(
                     )
                 }
             )
-            Unit
+            resp.getInt("n", 0)
         }
     }
 

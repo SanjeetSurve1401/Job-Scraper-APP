@@ -378,6 +378,19 @@ class JobPulseRepository @Inject constructor(
         }
     }
 
+    fun hasCompleteBundle(job: JobDomain): Boolean =
+        documentGenerator.hasCompleteBundle(job.tailoredDirPath, job.atsScore)
+
+    suspend fun getUntailoredRecommendedJobs(limit: Int): List<JobDomain> {
+        return getAllJobsOnce()
+            .filter { it.isRecommended && !hasCompleteBundle(it) }
+            .sortedWith(
+                compareByDescending<JobDomain> { it.matchScore ?: 0 }
+                    .thenByDescending { it.updatedAt }
+            )
+            .take(limit.coerceAtLeast(1))
+    }
+
     suspend fun generateTailoredKitForJob(
         job: JobDomain,
         profile: CvProfile,
@@ -388,7 +401,7 @@ class JobPulseRepository @Inject constructor(
         }
 
         val (cvData, cvTokens) = llmClient.getTailoredCvData(profile, job)
-        val (coverLetterData, clTokens) = llmClient.getTailoredCoverLetterData(profile, job)
+        val (coverLetterData, clTokens) = llmClient.getTailoredCoverLetterData(profile, job, cvData)
         val atsResult = llmClient.getTailoredAtsScore(cvData, job)
         val atsTokens = TokenUsage(atsResult.inputTokens, atsResult.outputTokens, atsResult.costUsd)
         val totalUsage = cvTokens + clTokens + atsTokens
@@ -421,7 +434,7 @@ class JobPulseRepository @Inject constructor(
                 addOut = totalUsage.outputTokens,
                 addCost = totalUsage.costUsd
             )
-            if (patched.isFailure) {
+            if (patched.isFailure || patched.getOrDefault(0) == 0) {
                 mongoAtlasSyncClient.upsertJob(updatedJob, userEmail = currentUserEmail())
             }
         } else {
@@ -436,6 +449,8 @@ class JobPulseRepository @Inject constructor(
     suspend fun listTailoredBundles(): List<TailoredBundleInfo> = documentGenerator.listAllBundles()
 
     suspend fun createBundleZip(folderPath: String) = documentGenerator.createBundleZip(folderPath)
+
+    suspend fun deleteTailoredBundle(folderPath: String): Boolean = documentGenerator.deleteBundle(folderPath)
 
     suspend fun exportAllJobsJson(): String {
         val jobs = getAllJobsOnce()

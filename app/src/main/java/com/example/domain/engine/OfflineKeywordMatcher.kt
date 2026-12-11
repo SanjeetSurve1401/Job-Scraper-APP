@@ -144,6 +144,20 @@ object OfflineKeywordMatcher {
         )
     }
 
+    fun extractKeywordBreakdown(cvText: String, jobText: String): Pair<List<String>, List<String>> {
+        val cvLower = cvText.lowercase()
+        val jobLower = jobText.lowercase()
+        val cvSkills = if (cvLower.isNotBlank()) {
+            TECH_SKILL_LEXICON.filter { containsTerm(cvLower, it) }.toSet()
+        } else {
+            emptySet()
+        }
+        val jdSkills = TECH_SKILL_LEXICON.filter { containsTerm(jobLower, it) }.toSet()
+        val matched = (cvSkills intersect jdSkills).toList().sorted()
+        val missing = (jdSkills - cvSkills).toList().sorted()
+        return matched to missing
+    }
+
     private fun extractTopRoleLine(cvLower: String): String {
         return cvLower.lineSequence()
             .map { it.trim() }

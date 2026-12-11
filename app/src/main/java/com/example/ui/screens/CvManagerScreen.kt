@@ -469,6 +469,16 @@ fun CvManagerScreen(viewModel: JobPulseViewModel) {
                             modifier = Modifier.fillMaxWidth().testTag("cv_education_input")
                         )
 
+                        OutlinedTextField(
+                            value = rawText,
+                            onValueChange = { rawText = it },
+                            label = { Text("Resume Text (Experience, Skills & Projects)") },
+                            placeholder = { Text("Paste or edit your full resume text for matching and AI tailoring...") },
+                            minLines = 4,
+                            maxLines = 8,
+                            modifier = Modifier.fillMaxWidth().testTag("cv_raw_text_input")
+                        )
+
                         Spacer(Modifier.height(2.dp))
 
                         Row(
@@ -511,6 +521,7 @@ fun CvManagerScreen(viewModel: JobPulseViewModel) {
                                             ?: "Resume ${profiles.size + 1}"
                                     }
                                     val preserveDefault = selectedProfile?.isActive ?: profiles.isEmpty()
+                                    val preservedCerts = selectedProfile?.certificationsSummary.orEmpty()
                                     viewModel.saveCvProfile(
                                         profile = CvProfile(
                                             id = editingId,
@@ -524,10 +535,15 @@ fun CvManagerScreen(viewModel: JobPulseViewModel) {
                                             location = location.trim(),
                                             headline = headline.trim(),
                                             educationSummary = educationSummary.trim(),
-                                            certificationsSummary = "",
+                                            certificationsSummary = preservedCerts,
                                             isActive = preserveDefault
                                         ),
-                                        makeActive = preserveDefault
+                                        makeActive = preserveDefault,
+                                        onSaved = { saved ->
+                                            editingId = saved.id
+                                            label = saved.label
+                                            rawText = saved.rawText
+                                        }
                                     )
                                 },
                                 modifier = Modifier

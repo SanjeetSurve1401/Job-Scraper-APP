@@ -541,9 +541,7 @@ class MongoAuthService internal constructor(
                     initialApiSetupCompleted = true
                 )
                 secureVault.replaceAllApiKeys(localKeys)
-                val current = activeUserDao.getActiveUser()?.toDomain()
-                    ?: secureVault.userSession.value
-                    ?: UserAccount(emailId = normalizedEmail, userName = displayNameHint.orEmpty(), isVerified = true)
+                val current = loadMergedLocalUser(normalizedEmail, displayNameHint)
                 val updated = current.copy(
                     hasApiKeyHash = !encryptedHash.isNullOrBlank(),
                     initialApiSetupCompleted = true,
@@ -639,9 +637,7 @@ class MongoAuthService internal constructor(
                         apiKeyHash = encryptedHash
                     )
                     secureVault.replaceAllApiKeys(remainingLocal)
-                    val current = activeUserDao.getActiveUser()?.toDomain()
-                        ?: secureVault.userSession.value
-                        ?: UserAccount(emailId = normalizedEmail, isVerified = true)
+                    val current = loadMergedLocalUser(normalizedEmail)
                     val updated = current.copy(
                         hasApiKeyHash = !encryptedHash.isNullOrBlank(),
                         updatedAt = nowMs
@@ -651,6 +647,33 @@ class MongoAuthService internal constructor(
                 }
             }
         }
+
+    private suspend fun loadMergedLocalUser(
+        normalizedEmail: String,
+        displayNameHint: String? = null
+    ): UserAccount {
+        val localDbUser = activeUserDao.getActiveUser()?.toDomain()
+        val vaultSession = secureVault.userSession.value
+        val matchingVault = vaultSession?.takeIf {
+            it.emailId.equals(normalizedEmail, ignoreCase = true) || localDbUser == null
+        }
+        return when {
+            localDbUser != null && matchingVault != null -> localDbUser.copy(
+                firstName = matchingVault.firstName.ifBlank { localDbUser.firstName },
+                lastName = matchingVault.lastName.ifBlank { localDbUser.lastName },
+                initialApiSetupCompleted = localDbUser.initialApiSetupCompleted || matchingVault.initialApiSetupCompleted,
+                preferredProvider = matchingVault.preferredProvider ?: localDbUser.preferredProvider,
+                preferredModel = matchingVault.preferredModel ?: localDbUser.preferredModel
+            )
+            localDbUser != null -> localDbUser
+            matchingVault != null -> matchingVault
+            else -> UserAccount(
+                emailId = normalizedEmail,
+                userName = displayNameHint.orEmpty(),
+                isVerified = true
+            )
+        }
+    }
 
     suspend fun markInitialApiSetupCompleted(emailId: String) = withContext(Dispatchers.IO) {
         val normalizedEmail = CryptoSaltedHasher.normalizeEmail(emailId)

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Visibility
@@ -49,6 +50,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,7 +85,9 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.RoseDanger
 import com.example.ui.viewmodel.JobPulseViewModel
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -468,11 +472,13 @@ fun SettingsScreen(
 
                         Button(
                             onClick = {
-                                val enteredKey = apiKeyInput
+                                val enteredKey = apiKeyInput.trim()
                                 viewModel.saveProviderConfig(selectedProvider, selectedModel, enteredKey)
                                 apiKeyInput = ""
                                 revealKeyBeforeSave = false
-                                onApiKeySaved()
+                                if (enteredKey.isNotBlank() || hasSavedKeyForProvider) {
+                                    onApiKeySaved()
+                                }
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -537,6 +543,38 @@ fun SettingsScreen(
                 }
             }
 
+            // Matching Preferences
+            item {
+                ElevatedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Matching Preferences", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("Strict QA Role Isolation", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = "Filter out unrelated dev/sales roles when searching QA/SDET jobs",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.strictQaIsolation,
+                                onCheckedChange = viewModel::setStrictQaIsolation,
+                                modifier = Modifier.testTag("strict_qa_isolation_switch")
+                            )
+                        }
+                    }
+                }
+            }
+
             // Data Export/Import & Local Cache
             item {
                 ElevatedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
@@ -551,11 +589,18 @@ fun SettingsScreen(
                             FilledTonalButton(
                                 onClick = {
                                     scope.launch {
-                                        val json = viewModel.exportScrapedJobsJson()
-                                        val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
-                                        val file = File(exportDir, "scraped_jobs.json")
-                                        file.writeText(json)
-                                        ShareUtils.shareFile(context, file, "application/json")
+                                        runCatching {
+                                            val json = viewModel.exportScrapedJobsJson()
+                                            val file = withContext(Dispatchers.IO) {
+                                                val exportDir = File(context.filesDir, "exports").apply { mkdirs() }
+                                                File(exportDir, "scraped_jobs.json").also { it.writeText(json) }
+                                            }
+                                            if (!ShareUtils.shareFile(context, file, "application/json")) {
+                                                viewModel.notifyUser("Exported JSON, but no share app was found.")
+                                            }
+                                        }.onFailure { err ->
+                                            viewModel.notifyUser("Export failed: ${err.message}")
+                                        }
                                     }
                                 },
                                 modifier = Modifier.weight(1f).testTag("export_scraped_jobs_button")

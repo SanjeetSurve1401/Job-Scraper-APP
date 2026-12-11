@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Input
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.outlined.Input
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Check
@@ -59,12 +60,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +85,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.domain.model.AuthFlowScreen
 import com.example.ui.auth.authStateFlow
+import com.example.ui.auth.signOutFromGoogle
 import com.example.ui.screens.AuthGateLoadingScreen
 import com.example.ui.screens.CvManagerScreen
 import com.example.ui.screens.DashboardScreen
@@ -191,6 +195,8 @@ private fun AuthenticatedJobPulseShell(
     val settings by viewModel.userSettings.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val pendingInitialApiSetup by viewModel.pendingInitialApiSetup.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -285,6 +291,13 @@ private fun AuthenticatedJobPulseShell(
                                 if (!isOnSettings) {
                                     navigateTo(SettingsRoute)
                                 }
+                            },
+                            onSignOut = {
+                                signOutFromGoogle(
+                                    context = context,
+                                    scope = coroutineScope,
+                                    onBeforeSignOut = { viewModel.prepareForGoogleSignOut() }
+                                )
                             }
                         )
                     }
@@ -366,7 +379,12 @@ private fun AuthenticatedJobPulseShell(
                         )
                     }
                     composable<ImportRoute> {
-                        ManualImportScreen(viewModel = viewModel)
+                        ManualImportScreen(
+                            viewModel = viewModel,
+                            onNavigateToCv = { navigateTo(CvRoute) },
+                            onNavigateToVault = { navigateTo(VaultRoute) },
+                            onNavigateToSettings = { navigateTo(SettingsRoute) }
+                        )
                     }
                     composable<VaultRoute> {
                         VaultScreen(viewModel = viewModel)
@@ -404,7 +422,8 @@ fun HeaderAccountAreaMenu(
     identity: HeaderAccountIdentity,
     darkThemePreference: String,
     onSelectTheme: (String) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onSignOut: (() -> Unit)? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var themeFlyoutExpanded by remember { mutableStateOf(false) }
@@ -509,6 +528,32 @@ fun HeaderAccountAreaMenu(
                         }
                     }
                 }
+            }
+
+            if (onSignOut != null) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Sign Out",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = "Sign out",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        themeFlyoutExpanded = false
+                        onSignOut()
+                    },
+                    modifier = Modifier.testTag("account_menu_sign_out_button")
+                )
             }
         }
 

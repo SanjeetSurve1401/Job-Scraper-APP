@@ -40,8 +40,10 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
@@ -56,6 +58,7 @@ import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -96,6 +99,7 @@ fun JobsScreen(
     val pageState by viewModel.matchesPageState.collectAsStateWithLifecycle()
     val tailoringKeys by viewModel.tailoringJobKeys.collectAsStateWithLifecycle()
     var webViewJobTarget by remember { mutableStateOf<JobDomain?>(null) }
+    var pendingDeleteJob by remember { mutableStateOf<JobDomain?>(null) }
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -328,7 +332,7 @@ fun JobsScreen(
                                 text = if (pageState.searchQuery.isNotBlank()) {
                                     "Try a different keyword or clear the search bar to browse all ${pageState.category.label} jobs."
                                 } else {
-                                    "Run a live scrape from the Home tab or import a JSON batch to see scored matches here."
+                                    "Run a live scrape from the Home tab or analyze a job description in Import to see scored matches here."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -354,7 +358,8 @@ fun JobsScreen(
                                 onTailor = { force -> viewModel.generateTailoredKit(job, force) },
                                 onFetchJd = { webViewJobTarget = job },
                                 onOpenVault = onNavigateToVault,
-                                onDelete = { viewModel.deleteJob(job.dedupKey) }
+                                onDelete = { pendingDeleteJob = job },
+                                onOpenLinkFailed = { viewModel.notifyUser("Could not open application link.") }
                             )
                         }
                     }
@@ -439,6 +444,35 @@ fun JobsScreen(
             )
         }
     }
+    pendingDeleteJob?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteJob = null },
+            title = { Text("Remove Job Match?") },
+            text = {
+                Text("Archive and remove '${target.title}' at ${target.company} from your active Matches?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteJob = null
+                        viewModel.deleteJob(target.dedupKey)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_delete_job_button")
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteJob = null },
+                    modifier = Modifier.testTag("cancel_delete_job_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -449,7 +483,8 @@ private fun JobMatchCard(
     onTailor: (forceRegenerate: Boolean) -> Unit,
     onFetchJd: () -> Unit,
     onOpenVault: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onOpenLinkFailed: () -> Unit
 ) {
     val context = LocalContext.current
 
@@ -667,6 +702,8 @@ private fun JobMatchCard(
                         onClick = {
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(job.url)))
+                            }.onFailure {
+                                onOpenLinkFailed()
                             }
                         },
                         modifier = Modifier.testTag("apply_link_button")
